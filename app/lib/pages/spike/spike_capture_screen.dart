@@ -35,6 +35,13 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
 
   void _log(String s) => setState(() => _status = s);
 
+  @override
+  void dispose() {
+    _audioSub?.cancel();
+    _binSink?.close();
+    super.dispose();
+  }
+
   Future<void> _scan() async {
     await [
       Permission.bluetoothScan,
@@ -42,6 +49,7 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
       Permission.locationWhenInUse,
     ].request();
     _log('Scanning...');
+    _deviceService.start();
     await _deviceService.discover(timeout: 5);
     setState(() => _devices = _deviceService.devices);
     _log('Found ${_devices.length} device(s)');
@@ -56,19 +64,24 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
     }
     _connection = conn;
     final codec = await conn.getAudioCodec();
+    if (!mounted) return;
     setState(() => _codec = codec);
     _log('Connected. Codec: ${codec.name}');
   }
 
   Future<void> _startRecording() async {
     if (_connection == null) return;
+    await _audioSub?.cancel();
+    await _binSink?.close();
+    _audioSub = null;
+    _binSink = null;
     _frames.clear();
     _frameCount = 0;
     _byteCount = 0;
 
-    final dir = await getExternalStorageDirectory();
+    final dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
     final ts = DateTime.now().millisecondsSinceEpoch;
-    final binPath = '${dir!.path}/capture_$ts.bin';
+    final binPath = '${dir.path}/capture_$ts.bin';
     _binSink = File(binPath).openWrite();
 
     _audioSub = await _connection!.getBleAudioBytesListener(
@@ -82,6 +95,7 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
       },
     );
 
+    if (!mounted) return;
     setState(() {
       _recording = true;
       _lastWavPath = null;
@@ -95,16 +109,21 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
     await _binSink?.flush();
     await _binSink?.close();
     _binSink = null;
+    if (!mounted) return;
     setState(() => _recording = false);
 
     _log('Decoding ${_frames.length} frames to WAV...');
     try {
-      final transcoder = OpusToWavTranscoder(sampleRate: 16000, channels: 1);
+      final transcoder = AudioTranscoderFactory.createToWav(
+        sourceCodec: _codec ?? BleAudioCodec.opus,
+        sampleRate: 16000,
+      );
       final wavBytes = transcoder.transcodeFrames(_frames);
-      final dir = await getExternalStorageDirectory();
+      final dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
       final ts = DateTime.now().millisecondsSinceEpoch;
-      final wavPath = '${dir!.path}/capture_$ts.wav';
+      final wavPath = '${dir.path}/capture_$ts.wav';
       await File(wavPath).writeAsBytes(wavBytes);
+      if (!mounted) return;
       setState(() => _lastWavPath = wavPath);
       _log('WAV written (${wavBytes.length} bytes)');
     } catch (e) {
