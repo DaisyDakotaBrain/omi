@@ -3,12 +3,15 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'package:omi/backend/schema/bt_device/bt_device.dart';
-import 'package:omi/services/devices.dart';
 import 'package:omi/services/devices/device_connection.dart';
+import 'package:omi/services/devices/discovery/bluetooth_discoverer.dart';
+import 'package:omi/services/devices/omi_connection.dart';
+import 'package:omi/services/devices/transports/ble_transport.dart';
 import 'package:omi/utils/audio/audio_transcoder.dart';
 
 class SpikeCaptureScreen extends StatefulWidget {
@@ -19,7 +22,6 @@ class SpikeCaptureScreen extends StatefulWidget {
 }
 
 class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
-  final DeviceService _deviceService = DeviceService();
   List<BtDevice> _devices = [];
   DeviceConnection? _connection;
   BleAudioCodec? _codec;
@@ -49,24 +51,27 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
       Permission.locationWhenInUse,
     ].request();
     _log('Scanning...');
-    _deviceService.start();
-    await _deviceService.discover(timeout: 5);
-    setState(() => _devices = _deviceService.devices);
+    final result = await BluetoothDeviceDiscoverer().discover(timeout: 5);
+    if (!mounted) return;
+    setState(() => _devices = result.devices);
     _log('Found ${_devices.length} device(s)');
   }
 
   Future<void> _connect(BtDevice device) async {
     _log('Connecting to ${device.name}...');
-    final conn = await _deviceService.ensureConnection(device.id, force: true);
-    if (conn == null) {
-      _log('Connection failed');
-      return;
+    try {
+      final bt = BluetoothDevice.fromId(device.id);
+      final transport = BleTransport(bt);
+      final conn = OmiDeviceConnection(device, transport);
+      await conn.connect();
+      _connection = conn;
+      final codec = await conn.getAudioCodec();
+      if (!mounted) return;
+      setState(() => _codec = codec);
+      _log('Connected. Codec: ${codec.name}');
+    } catch (e) {
+      _log('Connection failed: $e');
     }
-    _connection = conn;
-    final codec = await conn.getAudioCodec();
-    if (!mounted) return;
-    setState(() => _codec = codec);
-    _log('Connected. Codec: ${codec.name}');
   }
 
   Future<void> _startRecording() async {
