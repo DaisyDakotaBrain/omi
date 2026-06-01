@@ -469,7 +469,7 @@ void main() {
       // If we get here, the Completer completed successfully
       expect(true, isTrue);
 
-      sync.stop();
+      await sync.stop();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('plugins.flutter.io/path_provider'),
         null,

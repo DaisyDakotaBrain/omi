@@ -132,7 +132,7 @@ class RingProtocol {
         offset += 1;
         continue;
       }
-      if (offset + 1 + size >= audio.length) {
+      if (offset + 1 + size > audio.length) {
         break;
       }
       frames.add(audio.sublist(offset + 1, offset + 1 + size));
