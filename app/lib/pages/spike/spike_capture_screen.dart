@@ -13,6 +13,7 @@ import 'package:omi/services/devices/discovery/bluetooth_discoverer.dart';
 import 'package:omi/services/devices/omi_connection.dart';
 import 'package:omi/services/devices/transports/ble_transport.dart';
 import 'package:omi/utils/audio/audio_transcoder.dart';
+import 'package:omi/utils/audio/wav_bytes.dart';
 
 class SpikeCaptureScreen extends StatefulWidget {
   const SpikeCaptureScreen({super.key});
@@ -26,7 +27,7 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
   DeviceConnection? _connection;
   BleAudioCodec? _codec;
   StreamSubscription? _audioSub;
-  final List<Uint8List> _frames = [];
+  WavBytesUtil? _wav;
   IOSink? _binSink;
 
   String _status = 'Idle';
@@ -75,14 +76,18 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
   }
 
   Future<void> _startRecording() async {
-    if (_connection == null) return;
+    final codec = _codec;
+    if (_connection == null || codec == null) return;
     await _audioSub?.cancel();
     await _binSink?.close();
     _audioSub = null;
     _binSink = null;
-    _frames.clear();
     _frameCount = 0;
     _byteCount = 0;
+
+    // Omi's canonical reassembler: strips the 3-byte BLE header and joins
+    // multi-packet Opus frames into clean frames in _wav.frames.
+    _wav = WavBytesUtil(codec: codec, framesPerSecond: codec.getFramesPerSecond());
 
     final dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
     final ts = DateTime.now().millisecondsSinceEpoch;
@@ -91,11 +96,10 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
 
     _audioSub = await _connection!.getBleAudioBytesListener(
       onAudioBytesReceived: (bytes) {
-        final frame = Uint8List.fromList(bytes);
-        _frames.add(frame);
-        _binSink!.add(frame);
+        _wav!.storeFramePacket(bytes); // reassemble + header-strip
+        _binSink!.add(bytes); // raw packets for offline fallback
         _frameCount += 1;
-        _byteCount += frame.length;
+        _byteCount += bytes.length;
         if (_frameCount % 20 == 0) setState(() {});
       },
     );
@@ -117,20 +121,27 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
     if (!mounted) return;
     setState(() => _recording = false);
 
-    _log('Decoding ${_frames.length} frames to WAV...');
+    final wav = _wav;
+    if (wav == null) {
+      _log('No recording data');
+      return;
+    }
+
+    _log('Decoding ${wav.frames.length} reassembled frames to WAV...');
     try {
       final transcoder = AudioTranscoderFactory.createToWav(
         sourceCodec: _codec ?? BleAudioCodec.opus,
         sampleRate: 16000,
       );
-      final wavBytes = transcoder.transcodeFrames(_frames);
+      final cleanFrames = wav.frames.map((f) => Uint8List.fromList(f)).toList();
+      final wavBytes = transcoder.transcodeFrames(cleanFrames);
       final dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
       final ts = DateTime.now().millisecondsSinceEpoch;
       final wavPath = '${dir.path}/capture_$ts.wav';
       await File(wavPath).writeAsBytes(wavBytes);
       if (!mounted) return;
       setState(() => _lastWavPath = wavPath);
-      _log('WAV written (${wavBytes.length} bytes)');
+      _log('WAV written (${wavBytes.length} bytes, ${wav.frames.length} frames)');
     } catch (e) {
       _log('Decode/write failed: $e  (raw .bin is still saved)');
     }
@@ -162,7 +173,7 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
             Text('Status: $_status'),
             const SizedBox(height: 8),
             Text('Codec: ${_codec?.name ?? "-"}'),
-            Text('Frames: $_frameCount   Bytes: $_byteCount'),
+            Text('Packets: $_frameCount   Bytes: $_byteCount'),
             if (_lastWavPath != null) ...[
               const SizedBox(height: 8),
               SelectableText('WAV: $_lastWavPath'),
