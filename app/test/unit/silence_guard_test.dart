@@ -107,5 +107,31 @@ void main() {
     test('empty input returns empty', () {
       expect(stripHallucinations(''), '');
     });
+
+    // whisper.cpp emits a literal [BLANK_AUDIO] token on silent stretches
+    // (its analogue to OpenAI-Whisper's no_speech_prob). Strip these and the
+    // related square-bracket non-speech markers.
+    test('removes a trailing [BLANK_AUDIO] token', () {
+      expect(stripHallucinations('Hello world. [BLANK_AUDIO]'), 'Hello world.');
+    });
+
+    test('removes a lowercase [blank_audio] and cleans the spacing', () {
+      expect(stripHallucinations('One. [blank_audio] Two.'), 'One. Two.');
+    });
+
+    test('removes a run of repeated [BLANK_AUDIO] markers', () {
+      expect(
+        stripHallucinations('Done. [BLANK_AUDIO] [BLANK_AUDIO] [BLANK_AUDIO]'),
+        'Done.',
+      );
+    });
+
+    test('removes other square-bracket non-speech markers like [ Silence ]', () {
+      expect(stripHallucinations('[ Silence ] Real text.'), 'Real text.');
+    });
+
+    test('a transcript that is only blank markers becomes empty', () {
+      expect(stripHallucinations('[BLANK_AUDIO] [BLANK_AUDIO]'), '');
+    });
   });
 }

@@ -58,9 +58,15 @@ Int16List trimTrailingSilence(
 /// (case/punctuation-insensitive) sentences is collapsed to a single one, so
 /// genuine repetition (e.g. "Okay. Okay.") is preserved.
 String stripHallucinations(String text, {int minRun = 3}) {
-  final trimmed = text.trim();
-  if (trimmed.isEmpty) return '';
-  final sentences = trimmed.split(RegExp(r'(?<=[.!?])\s+'));
+  // whisper.cpp emits literal square-bracket non-speech markers on quiet
+  // stretches ([BLANK_AUDIO], [ Silence ], [MUSIC], …) — its analogue to
+  // OpenAI-Whisper's no_speech_prob. Strip them and normalize the whitespace.
+  final cleaned = text
+      .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (cleaned.isEmpty) return '';
+  final sentences = cleaned.split(RegExp(r'(?<=[.!?])\s+'));
   String norm(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
   final out = <String>[];
