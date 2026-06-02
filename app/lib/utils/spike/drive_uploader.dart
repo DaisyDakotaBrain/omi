@@ -1,18 +1,16 @@
-/// Leg 3b: upload a transcript artifact to the daisy.dakota.brain Google Drive
-/// via web-OAuth (Option A). Uses the existing daisy Desktop OAuth client and
-/// `clientViaUserConsent`, which runs a loopback HttpServer to catch the browser
-/// redirect — no native sign-in, no SHA-1, daisy is never made a device account.
-/// Scope: drive.file (the app can only see/write files it created).
+/// Leg 3b: upload a transcript artifact to the daisy.dakota.brain Google Drive,
+/// SILENTLY, using a pre-minted refresh token (drive.file scope). No on-device
+/// browser/consent — the multi-account in-app web-OAuth flow proved fragile
+/// (authuser=unknown). The refresh token was minted once on the laptop via
+/// spike-drive/mint_refresh_token.py and lives in the gitignored secrets file.
 library;
 
 import 'dart:convert';
 
-import 'package:googleapis_auth/auth_io.dart';
+import 'package:http/http.dart' as http;
 
 import 'package:omi/utils/spike/spike_drive_secrets.dart';
 import 'package:omi/utils/spike/transcript_artifact.dart';
-
-const _scopes = ['https://www.googleapis.com/auth/drive.file'];
 
 class DriveUploadResult {
   final String id;
@@ -21,32 +19,47 @@ class DriveUploadResult {
   const DriveUploadResult({required this.id, required this.name, this.webViewLink});
 }
 
-/// Authorizes (browser consent via [onPrompt]) then uploads [art] to Drive.
-/// [onPrompt] receives the consent URL — the caller opens it (e.g. url_launcher).
-Future<DriveUploadResult> uploadTranscriptToDrive(
-  TranscriptArtifact art, {
-  required void Function(String authUrl) onPrompt,
-}) async {
-  final clientId = ClientId(spikeDriveClientId, spikeDriveClientSecret);
-  final client = await clientViaUserConsent(clientId, _scopes, onPrompt);
-  try {
-    const boundary = 'omiSpikeBoundary7MA4YWxkTrZu0gW';
-    final resp = await client.post(
-      Uri.parse('https://www.googleapis.com/upload/drive/v3/files'
-          '?uploadType=multipart&fields=id,name,webViewLink'),
-      headers: {'Content-Type': 'multipart/related; boundary=$boundary'},
-      body: driveMultipartBody(art, boundary: boundary),
-    );
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw Exception('Drive upload HTTP ${resp.statusCode}: ${resp.body}');
-    }
-    final j = jsonDecode(resp.body) as Map<String, dynamic>;
-    return DriveUploadResult(
-      id: j['id'] as String,
-      name: j['name'] as String,
-      webViewLink: j['webViewLink'] as String?,
-    );
-  } finally {
-    client.close();
+/// Exchange the refresh token for a short-lived access token.
+Future<String> _accessToken() async {
+  final resp = await http.post(
+    Uri.parse('https://oauth2.googleapis.com/token'),
+    body: {
+      'client_id': spikeDriveClientId,
+      'client_secret': spikeDriveClientSecret,
+      'refresh_token': spikeDriveRefreshToken,
+      'grant_type': 'refresh_token',
+    },
+  );
+  if (resp.statusCode != 200) {
+    throw Exception('Token refresh HTTP ${resp.statusCode}: ${resp.body}');
   }
+  final token = (jsonDecode(resp.body) as Map<String, dynamic>)['access_token'];
+  if (token is! String || token.isEmpty) {
+    throw Exception('Token refresh returned no access_token: ${resp.body}');
+  }
+  return token;
+}
+
+/// Uploads [art] to daisy's Drive (multipart/related). No user interaction.
+Future<DriveUploadResult> uploadTranscriptToDrive(TranscriptArtifact art) async {
+  final token = await _accessToken();
+  const boundary = 'omiSpikeBoundary7MA4YWxkTrZu0gW';
+  final resp = await http.post(
+    Uri.parse('https://www.googleapis.com/upload/drive/v3/files'
+        '?uploadType=multipart&fields=id,name,webViewLink'),
+    headers: {
+      'Authorization': 'Bearer $token',
+      'Content-Type': 'multipart/related; boundary=$boundary',
+    },
+    body: driveMultipartBody(art, boundary: boundary),
+  );
+  if (resp.statusCode < 200 || resp.statusCode >= 300) {
+    throw Exception('Drive upload HTTP ${resp.statusCode}: ${resp.body}');
+  }
+  final j = jsonDecode(resp.body) as Map<String, dynamic>;
+  return DriveUploadResult(
+    id: j['id'] as String,
+    name: j['name'] as String,
+    webViewLink: j['webViewLink'] as String?,
+  );
 }

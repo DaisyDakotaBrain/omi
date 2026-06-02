@@ -17,7 +17,6 @@ import 'package:omi/utils/audio/wav_bytes.dart';
 import 'package:omi/utils/spike/silence_guard.dart';
 import 'package:omi/utils/spike/transcript_artifact.dart';
 import 'package:omi/utils/spike/drive_uploader.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:whisper_flutter_new/whisper_flutter_new.dart';
 
 class SpikeCaptureScreen extends StatefulWidget {
@@ -224,13 +223,8 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
         finishedAt: _recStop ?? DateTime.now(),
         transcript: t,
       );
-      _log('Authorizing Drive in browser (sign in as daisy)...');
-      final res = await uploadTranscriptToDrive(
-        art,
-        onPrompt: (url) {
-          launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-        },
-      );
+      _log('Uploading to Drive...');
+      final res = await uploadTranscriptToDrive(art);
       if (!mounted) return;
       setState(() {
         _uploadStatus = 'Uploaded ${res.name}  (id ${res.id})';
