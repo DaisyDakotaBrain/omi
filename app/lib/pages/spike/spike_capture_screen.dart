@@ -14,6 +14,8 @@ import 'package:omi/services/devices/omi_connection.dart';
 import 'package:omi/services/devices/transports/ble_transport.dart';
 import 'package:omi/utils/audio/audio_transcoder.dart';
 import 'package:omi/utils/audio/wav_bytes.dart';
+import 'package:omi/utils/spike/silence_guard.dart';
+import 'package:whisper_flutter_new/whisper_flutter_new.dart';
 
 class SpikeCaptureScreen extends StatefulWidget {
   const SpikeCaptureScreen({super.key});
@@ -35,6 +37,8 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
   int _byteCount = 0;
   bool _recording = false;
   String? _lastWavPath;
+  bool _transcribing = false;
+  String? _transcript;
 
   void _log(String s) => setState(() => _status = s);
 
@@ -142,8 +146,48 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
       if (!mounted) return;
       setState(() => _lastWavPath = wavPath);
       _log('WAV written (${wavBytes.length} bytes, ${wav.frames.length} frames)');
+      await _transcribe(wavBytes, dir, ts);
     } catch (e) {
       _log('Decode/write failed: $e  (raw .bin is still saved)');
+    }
+  }
+
+  /// Leg 3a: trailing-silence trim (mirrors transcribe.py) + on-device
+  /// whisper-small. The model (ggml-small.bin) is adb-pushed into [dir] — the
+  /// app-support default isn't adb-push-able on a non-rooted phone, so we point
+  /// Whisper's modelDir at the external dir we already write WAVs to.
+  Future<void> _transcribe(Uint8List wavBytes, Directory dir, int ts) async {
+    setState(() {
+      _transcribing = true;
+      _transcript = null;
+    });
+    try {
+      final samples = wavPcm16Samples(wavBytes);
+      final trimmed = trimTrailingSilence(samples);
+      final trimmedWav = WavBytesUtil.getUInt8ListBytes(trimmed, 16000);
+      final trimmedPath = '${dir.path}/capture_${ts}_trimmed.wav';
+      await File(trimmedPath).writeAsBytes(trimmedWav);
+      _log('Transcribing ${trimmed.length ~/ 16000}s on-device (whisper-small)...');
+
+      final whisper = Whisper(model: WhisperModel.small, modelDir: dir.path);
+      final res = await whisper.transcribe(
+        transcribeRequest: TranscribeRequest(
+          audio: trimmedPath,
+          language: 'en',
+          threads: 4,
+        ),
+      );
+      final text = stripHallucinations(res.text);
+      if (!mounted) return;
+      setState(() {
+        _transcript = text;
+        _transcribing = false;
+      });
+      _log('Transcribed (${text.length} chars)');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _transcribing = false);
+      _log('Transcription failed: $e  (WAV still saved)');
     }
   }
 
@@ -177,6 +221,19 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
             if (_lastWavPath != null) ...[
               const SizedBox(height: 8),
               SelectableText('WAV: $_lastWavPath'),
+            ],
+            if (_transcribing) ...[
+              const SizedBox(height: 8),
+              const Row(children: [
+                SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                SizedBox(width: 8),
+                Text('Transcribing on-device...'),
+              ]),
+            ],
+            if (_transcript != null) ...[
+              const SizedBox(height: 8),
+              const Text('Transcript:', style: TextStyle(fontWeight: FontWeight.bold)),
+              SelectableText(_transcript!.isEmpty ? '(empty — no speech detected)' : _transcript!),
             ],
             const Divider(),
             const Text('Devices:'),
