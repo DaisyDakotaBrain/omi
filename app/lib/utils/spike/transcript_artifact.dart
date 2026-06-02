@@ -6,6 +6,8 @@
 /// `spike-drive/drive_spike.py` sample so the cross-app round-trip stays valid.
 library;
 
+import 'dart:convert';
+
 class TranscriptArtifact {
   final String filename;
   final String content;
@@ -48,4 +50,18 @@ TranscriptArtifact buildTranscriptArtifact({
       '---\n'
       '${transcript.trim()}\n';
   return TranscriptArtifact(filename, content);
+}
+
+/// Encode [art] as a Google Drive `multipart/related` upload body (one JSON
+/// metadata part with the filename, one `text/markdown` media part). Returns
+/// UTF-8 bytes; the caller sets `Content-Type: multipart/related; boundary=...`.
+List<int> driveMultipartBody(TranscriptArtifact art, {required String boundary}) {
+  final s = '--$boundary\r\n'
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n'
+      '${jsonEncode({'name': art.filename})}\r\n'
+      '--$boundary\r\n'
+      'Content-Type: text/markdown; charset=UTF-8\r\n\r\n'
+      '${art.content}\r\n'
+      '--$boundary--';
+  return utf8.encode(s);
 }

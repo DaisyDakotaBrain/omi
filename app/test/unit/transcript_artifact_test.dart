@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:omi/utils/spike/transcript_artifact.dart';
@@ -60,6 +62,16 @@ void main() {
       );
       expect(es.content, contains('language: es'));
       expect(es.filename, '2026-01-02_0304_omi_x.md');
+    });
+
+    test('driveMultipartBody wraps the name metadata + markdown with the boundary', () {
+      final s = utf8.decode(driveMultipartBody(art, boundary: 'BDRY'));
+      expect(s.startsWith('--BDRY\r\n'), isTrue);
+      expect(s, contains('Content-Type: application/json'));
+      expect(s, contains('"name":"2026-06-01_0900_omi_spike-0001.md"'));
+      expect(s, contains('Content-Type: text/markdown'));
+      expect(s, contains('source: omi-fork')); // artifact body present
+      expect(s.endsWith('--BDRY--'), isTrue);
     });
   });
 }

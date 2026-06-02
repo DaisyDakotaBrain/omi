@@ -15,6 +15,9 @@ import 'package:omi/services/devices/transports/ble_transport.dart';
 import 'package:omi/utils/audio/audio_transcoder.dart';
 import 'package:omi/utils/audio/wav_bytes.dart';
 import 'package:omi/utils/spike/silence_guard.dart';
+import 'package:omi/utils/spike/transcript_artifact.dart';
+import 'package:omi/utils/spike/drive_uploader.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:whisper_flutter_new/whisper_flutter_new.dart';
 
 class SpikeCaptureScreen extends StatefulWidget {
@@ -39,6 +42,12 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
   String? _lastWavPath;
   bool _transcribing = false;
   String? _transcript;
+  String? _deviceId;
+  DateTime? _recStart;
+  DateTime? _recStop;
+  int? _lastTs;
+  bool _uploading = false;
+  String? _uploadStatus;
 
   void _log(String s) => setState(() => _status = s);
 
@@ -72,7 +81,10 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
       _connection = conn;
       final codec = await conn.getAudioCodec();
       if (!mounted) return;
-      setState(() => _codec = codec);
+      setState(() {
+        _codec = codec;
+        _deviceId = device.id;
+      });
       _log('Connected. Codec: ${codec.name}');
     } catch (e) {
       _log('Connection failed: $e');
@@ -109,14 +121,18 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
     );
 
     if (!mounted) return;
+    _recStart = DateTime.now();
     setState(() {
       _recording = true;
       _lastWavPath = null;
+      _transcript = null;
+      _uploadStatus = null;
     });
     _log('Recording... (bin: capture_$ts.bin)');
   }
 
   Future<void> _stopRecording() async {
+    _recStop = DateTime.now();
     await _audioSub?.cancel();
     _audioSub = null;
     await _binSink?.flush();
@@ -141,6 +157,7 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
       final wavBytes = transcoder.transcodeFrames(cleanFrames);
       final dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
       final ts = DateTime.now().millisecondsSinceEpoch;
+      _lastTs = ts;
       final wavPath = '${dir.path}/capture_$ts.wav';
       await File(wavPath).writeAsBytes(wavBytes);
       if (!mounted) return;
@@ -191,6 +208,45 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
     }
   }
 
+  /// Leg 3b: upload the transcript to daisy's Drive (web-OAuth, drive.file).
+  Future<void> _upload() async {
+    final t = _transcript;
+    if (t == null || t.isEmpty) return;
+    setState(() {
+      _uploading = true;
+      _uploadStatus = null;
+    });
+    try {
+      final art = buildTranscriptArtifact(
+        id: 'cap-${_lastTs ?? DateTime.now().millisecondsSinceEpoch}',
+        deviceId: _deviceId ?? 'unknown',
+        startedAt: _recStart ?? DateTime.now(),
+        finishedAt: _recStop ?? DateTime.now(),
+        transcript: t,
+      );
+      _log('Authorizing Drive in browser (sign in as daisy)...');
+      final res = await uploadTranscriptToDrive(
+        art,
+        onPrompt: (url) {
+          launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _uploadStatus = 'Uploaded ${res.name}  (id ${res.id})';
+        _uploading = false;
+      });
+      _log('Drive upload OK');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _uploadStatus = 'Upload failed: $e';
+        _uploading = false;
+      });
+      _log('Drive upload failed: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -234,6 +290,18 @@ class _SpikeCaptureScreenState extends State<SpikeCaptureScreen> {
               const SizedBox(height: 8),
               const Text('Transcript:', style: TextStyle(fontWeight: FontWeight.bold)),
               SelectableText(_transcript!.isEmpty ? '(empty — no speech detected)' : _transcript!),
+            ],
+            if (_transcript != null && _transcript!.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ElevatedButton.icon(
+                onPressed: _uploading ? null : _upload,
+                icon: const Icon(Icons.cloud_upload),
+                label: Text(_uploading ? 'Uploading…' : 'Upload to Drive'),
+              ),
+            ],
+            if (_uploadStatus != null) ...[
+              const SizedBox(height: 8),
+              SelectableText(_uploadStatus!),
             ],
             const Divider(),
             const Text('Devices:'),
