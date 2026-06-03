@@ -6,8 +6,10 @@ no-key and no-match fallbacks), and the /v1/auto/model-pick health signal
 default.
 """
 
+import asyncio
 import os
 import sys
+import time
 import types
 import unittest
 from unittest.mock import MagicMock, patch
@@ -187,6 +189,59 @@ class TestModelPickEndpoint(unittest.IsolatedAsyncioTestCase):
             result = await auto_model.auto_model_pick(uid="test-uid")
         self.assertEqual(result["provider"], "geminiFlashLive")
         self.assertTrue(result["degraded"])
+
+
+class TestCaching(unittest.IsolatedAsyncioTestCase):
+    """The pick is daily-cached and a cache miss must fire exactly one AA fetch."""
+
+    async def asyncSetUp(self):
+        _reset_cache()
+
+    async def asyncTearDown(self):
+        _reset_cache()
+
+    async def test_pick_is_cached_within_ttl(self):
+        fetch = MagicMock()
+
+        async def _fetch():
+            fetch()
+            return "gptRealtime2", {"source": "benchmark"}
+
+        with patch.object(auto_model, "_fetch_and_score", _fetch):
+            first = await auto_model.auto_model_pick(uid="u")
+            second = await auto_model.auto_model_pick(uid="u")
+        self.assertEqual(first["provider"], "gptRealtime2")
+        self.assertEqual(second["provider"], "gptRealtime2")
+        fetch.assert_called_once()  # second call served from cache
+
+    async def test_expired_cache_refetches(self):
+        fetch = MagicMock()
+
+        async def _fetch():
+            fetch()
+            return "gptRealtime2", {"source": "benchmark"}
+
+        with patch.object(auto_model, "_fetch_and_score", _fetch):
+            await auto_model.auto_model_pick(uid="u")
+            # Age the cache past its TTL -> next call must refetch.
+            auto_model._cache["ts"] = time.time() - auto_model.TTL_SECONDS - 1
+            await auto_model.auto_model_pick(uid="u")
+        self.assertEqual(fetch.call_count, 2)
+
+    async def test_concurrent_misses_fire_single_fetch(self):
+        fetch = MagicMock()
+
+        async def _slow_fetch():
+            fetch()
+            await asyncio.sleep(0.05)  # hold the lock so the second caller waits
+            return "gptRealtime2", {"source": "benchmark"}
+
+        with patch.object(auto_model, "_fetch_and_score", _slow_fetch):
+            await asyncio.gather(
+                auto_model.auto_model_pick(uid="u"),
+                auto_model.auto_model_pick(uid="u"),
+            )
+        fetch.assert_called_once()
 
 
 if __name__ == "__main__":

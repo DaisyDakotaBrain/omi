@@ -7,6 +7,7 @@ upstream handshake must reach the client as a 1011 close *after* accept (closing
 before accept would become an HTTP rejection the client can't read).
 """
 
+import asyncio
 import os
 import sys
 import types
@@ -140,6 +141,37 @@ class TestRelayFailureSurfacing(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 1011)
 
 
+class _FakeEchoUpstream:
+    """Upstream that stays open and echoes each client send back through the relay.
+
+    `send` records the frame and queues it; the relay's reader pulls it and the echo
+    flows back to the client — so a full client->upstream->client round trip is
+    observable deterministically. With no client sends, the reader blocks (the
+    connection stays open), which is exactly what the idle-timeout test needs.
+    """
+
+    def __init__(self):
+        self.sent = []
+        self._q = asyncio.Queue()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def send(self, data):
+        self.sent.append(data)
+        await self._q.put(data)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        data = await self._q.get()
+        return f"echo:{data}" if isinstance(data, str) else data
+
+
 class TestRelayHappyPath(unittest.TestCase):
     def test_upstream_message_is_relayed_to_client(self):
         client = _make_client()
@@ -149,6 +181,32 @@ class TestRelayHappyPath(unittest.TestCase):
         ):
             with client.websocket_connect("/v1/omni/relay?provider=gemini") as ws:
                 self.assertEqual(ws.receive_text(), "server-msg-1")
+
+    def test_client_frame_is_forwarded_upstream(self):
+        client = _make_client()
+        fake = _FakeEchoUpstream()
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "k"}, clear=False), patch.object(
+            omni_relay.websockets, "connect", AsyncMock(return_value=fake)
+        ):
+            with client.websocket_connect("/v1/omni/relay?provider=gemini") as ws:
+                ws.send_text("ping")
+                self.assertEqual(ws.receive_text(), "echo:ping")
+        self.assertIn("ping", fake.sent)
+
+
+class TestRelayIdleTimeout(unittest.TestCase):
+    def test_idle_client_is_reaped_with_clean_close(self):
+        # An idle but live upstream (reader blocks) must not keep the relay open —
+        # the client receive timeout reaps it. A reap is a clean end (1000), not 1011.
+        client = _make_client()
+        fake = _FakeEchoUpstream()
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "k"}, clear=False), patch.object(
+            omni_relay, "WS_RECEIVE_TIMEOUT", 0.2
+        ), patch.object(omni_relay.websockets, "connect", AsyncMock(return_value=fake)):
+            with self.assertRaises(WebSocketDisconnect) as ctx:
+                with client.websocket_connect("/v1/omni/relay?provider=gemini") as ws:
+                    ws.receive_text()  # blocks until the server idle-times-out and closes
+        self.assertEqual(ctx.exception.code, 1000)
 
 
 if __name__ == "__main__":
