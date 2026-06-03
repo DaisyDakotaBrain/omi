@@ -129,7 +129,6 @@ class TranscriptionQueue {
       final trimmed = trimTrailingSilence(wavPcm16Samples(wavBytes));
       final trimmedWav = WavBytesUtil.getUInt8ListBytes(trimmed, 16000);
       await File(wavPath).writeAsBytes(trimmedWav);
-      debugPrint('TOMI: process ${job.id} wav=${wavBytes.length} trimmedSamples=${trimmed.length}');
 
       // 3. On-device whisper-small (warm instance), then strip hallucinations.
       final whisper = _whisper ??=

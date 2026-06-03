@@ -48,7 +48,7 @@ class CaptureService extends ChangeNotifier {
   final MuteController mute;
 
   // --- Wired on init/connect ---
-  final SegmenterCore _segmenter = SegmenterCore();
+  final SegmenterCore _segmenter = SegmenterCore(const SegmenterConfig(conversationGapMs: 90000));
   SileroVadDetector? _vad;
   TranscriptStore? _store;
   TranscriptionQueue? _queue;
@@ -70,6 +70,15 @@ class CaptureService extends ChangeNotifier {
   final List<Uint8List> _chunkFrames = [];
   DateTime? _chunkStartedAt;
 
+  // Wall-clock silence gap: the pendant suppresses frames during silence (Opus
+  // DTX), so the segmenter's frame-counted gap never trips on real quiet. A
+  // watchdog finalizes a speech-bearing chunk after this much real time with no
+  // speech, regardless of whether frames keep arriving.
+  static const int _silenceGapMs = 90000; // finalize a conversation after 90s quiet
+  bool _chunkHasSpeech = false;
+  DateTime? _lastSpeechAt;
+  Timer? _silenceWatchdog;
+
   // Decode/VAD is deferred off the BLE callback (it must return fast or Android
   // drops GATT notifications → reassembly "Lost frame" → no audio). The callback
   // only reassembles + stashes; this pump decodes → VAD, yielding between
@@ -83,12 +92,6 @@ class CaptureService extends ChangeNotifier {
   bool _connecting = false;
   int _lastPktIdx = -1;
   int _lastPktInt = -1;
-
-  // Instrumentation (temporary, for on-device tuning).
-  int _pkts = 0;
-  int _completedFrames = 0;
-  int _vadFrames = 0;
-  int _vadSpeech = 0;
 
   // --- Public UI state ---
   String status = 'Idle';
@@ -114,6 +117,10 @@ class CaptureService extends ChangeNotifier {
 
     // Notification button (Mute/Unmute) → main isolate.
     FlutterForegroundTask.addTaskDataCallback(_onTaskData);
+
+    // Wall-clock silence-gap watchdog (handles DTX-suppressed silence).
+    _silenceWatchdog ??=
+        Timer.periodic(const Duration(seconds: 5), (_) => _checkSilenceGap());
 
     recent = await _store!.loadAll();
     _setStatus('Idle — scan for your pendant');
@@ -230,7 +237,6 @@ class CaptureService extends ChangeNotifier {
     _lastPktInt = intl;
     final r = _reassembler;
     if (r == null) return;
-    _pkts++;
     r.storeFramePacket(bytes); // fast: reassemble only
     if (r.frames.isEmpty) return;
     // Stash completed Opus frames; persist to WAL; defer decode+VAD to the pump.
@@ -240,7 +246,6 @@ class CaptureService extends ChangeNotifier {
       _chunkStartedAt ??= DateTime.now();
       _wal?.append(frame);
       _pendingDecode.add(frame);
-      _completedFrames++;
     }
     r.frames.clear();
     r.rawPackets.clear();
@@ -274,12 +279,21 @@ class CaptureService extends ChangeNotifier {
     _draining = false;
   }
 
+  void _checkSilenceGap() {
+    if (!_chunkHasSpeech || _chunkFrames.isEmpty) return;
+    final last = _lastSpeechAt;
+    if (last == null) return;
+    if (DateTime.now().difference(last).inMilliseconds >= _silenceGapMs) {
+      debugPrint('TOMI: silence-gap watchdog finalize (wall-clock)');
+      _segmenter.reset();
+      _finalize(const SegmentDecision(true, reason: FinalizeReason.silenceGap, hadSpeech: true));
+    }
+  }
+
   void _onVadFrame(VadFrame f) {
-    _vadFrames++;
-    if (f.isSpeech) _vadSpeech++;
-    if (_vadFrames % 50 == 0) {
-      debugPrint('TOMI: pkts=$_pkts frames=$_completedFrames lost=${_reassembler?.lost} '
-          'vad=$_vadFrames speech=$_vadSpeech chunk=${_chunkFrames.length}');
+    if (f.isSpeech) {
+      _chunkHasSpeech = true;
+      _lastSpeechAt = DateTime.now();
     }
     final d = _segmenter.onFrame(f);
     if (d.finalize) _finalize(d);
@@ -287,8 +301,7 @@ class CaptureService extends ChangeNotifier {
 
   void _finalize(SegmentDecision d) {
     debugPrint('TOMI: finalize reason=${d.reason} hadSpeech=${d.hadSpeech} '
-        'chunkFrames=${_chunkFrames.length} pkts=$_pkts frames=$_completedFrames '
-        'lost=${_reassembler?.lost} vad=$_vadFrames speech=$_vadSpeech');
+        'chunkFrames=${_chunkFrames.length}');
     if (_chunkFrames.isEmpty) {
       _chunkStartedAt = null;
       return;
@@ -319,6 +332,8 @@ class CaptureService extends ChangeNotifier {
       ..clear()
       ..addAll(carry);
     _chunkStartedAt = carry.isEmpty ? null : DateTime.now();
+    _chunkHasSpeech = false;
+    _lastSpeechAt = null;
     _rewriteWal(carry);
   }
 
@@ -383,6 +398,7 @@ class CaptureService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _silenceWatchdog?.cancel();
     _audioSub?.cancel();
     _vadSub?.cancel();
     _completedSub?.cancel();
