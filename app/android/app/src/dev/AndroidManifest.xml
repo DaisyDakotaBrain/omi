@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- T-Omi (dev flavor): the capture foreground service holds a BLE pendant
+         connection, not location. Override the shared flutter_foreground_task
+         service type to connectedDevice for dev builds only (prod stays
+         location for stock Omi). FOREGROUND_SERVICE_CONNECTED_DEVICE is already
+         declared in the main manifest. -->
+    <application>
+        <service
+            android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
+            android:foregroundServiceType="connectedDevice"
+            tools:replace="android:foregroundServiceType" />
+    </application>
+</manifest>

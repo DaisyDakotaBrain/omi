@@ -1,0 +1,313 @@
+/// T-Omi Capture Core — the always-on capture engine (runs in the main isolate).
+///
+/// Wires the device-free Part A logic (`MuteController`, `SegmenterCore`,
+/// `TranscriptStore`) to the device pieces (`SileroVadDetector`,
+/// `TranscriptionQueue`) and the BLE pendant:
+///
+///   BLE packet → (if not muted) reassemble Opus frame → { feed whisper-chunk,
+///   decode→PCM→VAD } ; VAD verdict → SegmenterCore → on finalize, hand the
+///   chunk (cut at the maxCap split, carry the remainder) to TranscriptionQueue.
+///
+/// Mute drops audio at ingest (private + instant) and finalizes the open chunk.
+/// A persistent green/red foreground notification reflects state and carries a
+/// Mute/Unmute button. An open-chunk WAL gives crash recovery.
+library;
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import 'package:omi/backend/schema/bt_device/bt_device.dart';
+import 'package:omi/services/devices.dart';
+import 'package:omi/services/devices/device_connection.dart';
+import 'package:omi/services/devices/discovery/bluetooth_discoverer.dart';
+import 'package:omi/services/devices/omi_connection.dart';
+import 'package:omi/services/devices/transports/ble_transport.dart';
+import 'package:omi/utils/audio/audio_transcoder.dart';
+import 'package:omi/utils/audio/wav_bytes.dart';
+
+import 'package:omi/tomi/capture/chunk_wal.dart';
+import 'package:omi/tomi/capture/mute_controller.dart';
+import 'package:omi/tomi/capture/prefs_mute_store.dart';
+import 'package:omi/tomi/capture/segmenter_core.dart';
+import 'package:omi/tomi/capture/silero_vad_detector.dart';
+import 'package:omi/tomi/capture/tomi_foreground_task.dart';
+import 'package:omi/tomi/capture/transcript.dart';
+import 'package:omi/tomi/capture/transcript_store.dart';
+import 'package:omi/tomi/capture/transcription_queue.dart';
+import 'package:omi/tomi/capture/vad_boundary.dart';
+
+class CaptureService extends ChangeNotifier {
+  CaptureService({MuteStore? muteStore})
+      : mute = MuteController(muteStore ?? PrefsMuteStore());
+
+  final MuteController mute;
+
+  // --- Wired on init/connect ---
+  final SegmenterCore _segmenter = SegmenterCore();
+  SileroVadDetector? _vad;
+  TranscriptStore? _store;
+  TranscriptionQueue? _queue;
+  ChunkWal? _wal;
+  IAudioTranscoder? _pcmDecoder; // persistent (stateful Opus decoder) for VAD
+  WavBytesUtil? _reassembler;
+  int _framesPerSecond = 100;
+  String _modelDir = '';
+
+  DeviceConnection? _conn;
+  BtDevice? _device;
+  StreamSubscription? _audioSub;
+  StreamSubscription<VadFrame>? _vadSub;
+  StreamSubscription<Transcript>? _completedSub;
+  bool _recovered = false;
+  bool _reconnecting = false;
+
+  // --- Open chunk state ---
+  final List<Uint8List> _chunkFrames = [];
+  DateTime? _chunkStartedAt;
+
+  // --- Public UI state ---
+  String status = 'Idle';
+  List<BtDevice> devices = [];
+  String? deviceName;
+  bool connected = false;
+  List<Transcript> recent = [];
+
+  bool get isMuted => mute.isMuted;
+
+  /// Load mute state, start the VAD model, register the notification-button
+  /// relay, and pre-load recent transcripts. Call once at startup.
+  Future<void> init() async {
+    await mute.load();
+    final dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
+    _modelDir = dir.path;
+    _store = TranscriptStore(dir);
+    _wal = ChunkWal('${dir.path}/tomi_open_chunk.wal');
+
+    _vad = SileroVadDetector();
+    _vadSub = _vad!.frames.listen(_onVadFrame);
+    await _vad!.start();
+
+    // Notification button (Mute/Unmute) → main isolate.
+    FlutterForegroundTask.addTaskDataCallback(_onTaskData);
+
+    recent = await _store!.loadAll();
+    _setStatus('Idle — scan for your pendant');
+  }
+
+  void _onTaskData(Object data) {
+    if (data == kTomiMuteToggleId) toggleMute();
+  }
+
+  // ------------------------------------------------------------------ scanning
+
+  Future<void> scan() async {
+    await [
+      Permission.bluetoothScan,
+      Permission.bluetoothConnect,
+      Permission.locationWhenInUse,
+    ].request();
+    _setStatus('Scanning…');
+    final result = await BluetoothDeviceDiscoverer().discover(timeout: 5);
+    devices = result.devices;
+    _setStatus('Found ${devices.length} device(s)');
+  }
+
+  // ---------------------------------------------------------------- connecting
+
+  Future<void> connect(BtDevice device) async {
+    _device = device;
+    await _connectInternal(device);
+  }
+
+  Future<void> _connectInternal(BtDevice device) async {
+    _setStatus('Connecting to ${device.name}…');
+    // BLE first-connect on Android often throws GATT-133; just retry.
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final bt = BluetoothDevice.fromId(device.id);
+        final conn = OmiDeviceConnection(device, BleTransport(bt));
+        await conn.connect(onConnectionStateChanged: _onConnState);
+        _conn = conn;
+        final codec = await conn.getAudioCodec();
+        _framesPerSecond = codec.getFramesPerSecond();
+        _reassembler = WavBytesUtil(codec: codec, framesPerSecond: _framesPerSecond);
+        _pcmDecoder = AudioTranscoderFactory.createToRawPcm(sourceCodec: codec, sampleRate: 16000);
+        _queue = TranscriptionQueue(store: _store!, modelDir: _modelDir, codec: codec);
+        _completedSub ??= _queue!.completed.listen(_onTranscriptCompleted);
+
+        _audioSub = await conn.getBleAudioBytesListener(onAudioBytesReceived: _onAudio);
+
+        connected = true;
+        deviceName = device.name;
+        _reconnecting = false;
+        _setStatus(mute.isMuted ? 'Connected · muted' : 'Connected · recording');
+        await _updateNotification();
+
+        // Recover an open chunk left by a crash (needs the codec → do it now).
+        if (!_recovered) {
+          _recovered = true;
+          await _recoverOpenChunk();
+        }
+        return;
+      } catch (e) {
+        debugPrint('CaptureService: connect attempt ${attempt + 1} failed: $e');
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+      }
+    }
+    connected = false;
+    _setStatus('Connect failed — tap to retry');
+  }
+
+  void _onConnState(String deviceId, DeviceConnectionState state) {
+    if (state == DeviceConnectionState.disconnected && !_reconnecting) {
+      connected = false;
+      _reconnecting = true;
+      _setStatus('Reconnecting…');
+      _audioSub?.cancel();
+      _audioSub = null;
+      _updateNotification();
+      final d = _device;
+      if (d != null) _connectInternal(d);
+    }
+  }
+
+  // -------------------------------------------------------------- capture loop
+
+  void _onAudio(List<int> bytes) {
+    if (!mute.shouldIngest()) return; // muted: drop at ingest (private)
+    final r = _reassembler;
+    if (r == null) return;
+    r.storeFramePacket(bytes);
+    if (r.frames.isEmpty) return;
+    for (final f in r.frames) {
+      final frame = Uint8List.fromList(f);
+      _chunkFrames.add(frame);
+      _chunkStartedAt ??= DateTime.now();
+      _wal?.append(frame);
+      try {
+        _vad?.addPcm(_pcmDecoder!.transcode(frame));
+      } catch (e) {
+        debugPrint('CaptureService: VAD decode failed: $e');
+      }
+    }
+    // Consume + clear so frames/rawPackets don't grow unbounded (reassembly
+    // continuity is held separately in `pending`).
+    r.frames.clear();
+    r.rawPackets.clear();
+  }
+
+  void _onVadFrame(VadFrame f) {
+    final d = _segmenter.onFrame(f);
+    if (d.finalize) _finalize(d);
+  }
+
+  void _finalize(SegmentDecision d) {
+    if (_chunkFrames.isEmpty) {
+      _chunkStartedAt = null;
+      return;
+    }
+    List<Uint8List> toTranscribe;
+    List<Uint8List> carry = const [];
+    if (d.reason == FinalizeReason.maxCap && d.splitAtMs != null) {
+      final cut = (d.splitAtMs! * _framesPerSecond / 1000).round().clamp(0, _chunkFrames.length);
+      toTranscribe = _chunkFrames.sublist(0, cut);
+      carry = _chunkFrames.sublist(cut);
+    } else {
+      toTranscribe = List<Uint8List>.of(_chunkFrames);
+    }
+
+    final startedAt = _chunkStartedAt ?? DateTime.now();
+    final finishedAt = DateTime.now();
+    if (d.hadSpeech && toTranscribe.isNotEmpty) {
+      _queue?.enqueue(
+        toTranscribe,
+        id: 'cap-${startedAt.millisecondsSinceEpoch}',
+        deviceId: _device?.id ?? 'unknown',
+        startedAt: startedAt,
+        finishedAt: finishedAt,
+      );
+    }
+
+    _chunkFrames
+      ..clear()
+      ..addAll(carry);
+    _chunkStartedAt = carry.isEmpty ? null : DateTime.now();
+    _rewriteWal(carry);
+  }
+
+  Future<void> _rewriteWal(List<Uint8List> carry) async {
+    await _wal?.reset();
+    for (final f in carry) {
+      _wal?.append(f);
+    }
+  }
+
+  Future<void> _recoverOpenChunk() async {
+    final frames = await _wal?.readFrames() ?? const [];
+    if (frames.isEmpty) return;
+    final now = DateTime.now();
+    debugPrint('CaptureService: recovering ${frames.length}-frame open chunk from WAL');
+    _queue?.enqueue(
+      frames,
+      id: 'cap-recovered-${now.millisecondsSinceEpoch}',
+      deviceId: _device?.id ?? 'unknown',
+      startedAt: now,
+      finishedAt: now,
+    );
+    await _wal?.reset();
+  }
+
+  // ---------------------------------------------------------------------- mute
+
+  Future<void> toggleMute() => setMuted(!mute.isMuted);
+
+  Future<void> setMuted(bool v) async {
+    if (v == mute.isMuted) return;
+    await mute.setMuted(v);
+    if (v) {
+      // Finalize the open chunk the moment we mute.
+      final d = _segmenter.onMute();
+      if (d.finalize) _finalize(d);
+    }
+    _setStatus(connected ? (v ? 'Connected · muted' : 'Connected · recording') : status);
+    await _updateNotification();
+  }
+
+  Future<void> _updateNotification() async {
+    if (!await FlutterForegroundTask.isRunningService) return;
+    await FlutterForegroundTask.updateService(
+      notificationTitle: mute.isMuted ? '🔴 T-Omi muted' : '🟢 T-Omi recording',
+      notificationText: connected ? (deviceName ?? 'Pendant connected') : 'Disconnected',
+      notificationButtons: [
+        NotificationButton(id: kTomiMuteToggleId, text: mute.isMuted ? 'Unmute' : 'Mute'),
+      ],
+    );
+  }
+
+  void _onTranscriptCompleted(Transcript t) {
+    recent = [t, ...recent.where((e) => e.id != t.id)];
+    notifyListeners();
+  }
+
+  void _setStatus(String s) {
+    status = s;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _audioSub?.cancel();
+    _vadSub?.cancel();
+    _completedSub?.cancel();
+    FlutterForegroundTask.removeTaskDataCallback(_onTaskData);
+    _vad?.dispose();
+    _queue?.dispose();
+    _conn?.disconnect();
+    super.dispose();
+  }
+}
