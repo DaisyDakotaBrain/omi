@@ -45,7 +45,7 @@ def _score(quality, speed):
 async def _fetch_and_score():
     key = os.getenv("ARTIFICIALANALYSIS_API_KEY")
     if not key:
-        return "geminiFlashLive", {"reason": "no ARTIFICIALANALYSIS_API_KEY; default to Gemini"}
+        return "geminiFlashLive", {"source": "default", "reason": "no ARTIFICIALANALYSIS_API_KEY; default to Gemini"}
 
     async with httpx.AsyncClient(timeout=20.0) as client:
         resp = await client.get(AA_URL, headers={"x-api-key": key})
@@ -71,9 +71,9 @@ async def _fetch_and_score():
     scores = {p: best_score(sub) for p, sub in PROXY.items()}
     scores = {p: round(s, 4) for p, s in scores.items() if s is not None}
     if not scores:
-        return "geminiFlashLive", {"reason": "no matching AA models", "scores": {}}
+        return "geminiFlashLive", {"source": "default", "reason": "no matching AA models", "scores": {}}
     pick = max(scores, key=scores.get)
-    return pick, {"scores": scores}
+    return pick, {"source": "benchmark", "scores": scores}
 
 
 @router.get("/v1/auto/model-pick")
@@ -91,10 +91,18 @@ async def auto_model_pick(uid: str = Depends(get_current_user_uid)):
                 except Exception as e:
                     logger.error(f"auto model-pick fetch failed: {e}")
                     if _cache["provider"] is None:
-                        _cache.update(provider="geminiFlashLive", ts=now, detail={"reason": f"error: {e}"})
+                        _cache.update(
+                            provider="geminiFlashLive", ts=now, detail={"source": "default", "reason": f"error: {e}"}
+                        )
+    # `source` is "benchmark" when the pick came from a live AA score, else "default"
+    # (no key / no matching models / fetch error). `degraded` lets a client flag that
+    # Auto is running on the fallback rather than a real benchmark.
+    source = (_cache["detail"] or {}).get("source", "default")
     return {
         "provider": _cache["provider"],
         "updated_at": _cache["ts"],
+        "source": source,
+        "degraded": source != "benchmark",
         "detail": _cache["detail"],
         "attribution": "https://artificialanalysis.ai/",
     }

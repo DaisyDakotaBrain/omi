@@ -6,10 +6,20 @@ from urllib.parse import quote
 import websockets
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
+from utils.log_sanitizer import sanitize
 from utils.other.endpoints import get_current_user_uid_ws_listen
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# Reap a presumed-dead client after this long with no frames. Realtime audio streams
+# continuously while recording, so a gap this large means the client is gone (matches
+# the no-data timeout on /v4/listen + pusher). Without it a silently-dropped client
+# would block client_to_upstream forever and leak the upstream provider connection.
+WS_RECEIVE_TIMEOUT = 300.0
+# Fail fast if the provider handshake stalls, so the desktop falls back to Deepgram
+# instead of hanging on a dead relay.
+UPSTREAM_OPEN_TIMEOUT = 10.0
 
 # Realtime "omni" relay.
 #
@@ -48,25 +58,58 @@ def _upstream(provider: str, model: str | None):
     return None, f"unsupported provider: {provider}"
 
 
+async def _safe_close(websocket: WebSocket, code: int, reason: str):
+    try:
+        await websocket.close(code=code, reason=reason)
+    except Exception:
+        pass
+
+
 @router.websocket("/v1/omni/relay")
 async def omni_relay(websocket: WebSocket, uid: str = Depends(get_current_user_uid_ws_listen)):
     provider = websocket.query_params.get("provider", "gemini")
     model = websocket.query_params.get("model")
     upstream_cfg, err = _upstream(provider, model)
+
+    # Accept first, then surface failures as a close frame with a reason. Closing
+    # *before* accept turns into an HTTP handshake rejection, so the desktop can't
+    # read why — and can't tell it apart from a network drop when deciding whether to
+    # fall back to Deepgram. Code 1011 (= "relay failed") is the deterministic signal.
+    await websocket.accept()
+
     if err:
-        await websocket.close(code=1011, reason=err)
+        logger.info(f"omni relay rejected (uid={uid}, provider={provider}): {err}")
+        await _safe_close(websocket, 1011, err)
         return
     url, headers = upstream_cfg
 
-    await websocket.accept()
     try:
-        async with websockets.connect(
-            url, extra_headers=headers or None, max_size=None, ping_interval=20, ping_timeout=20
-        ) as upstream:
+        upstream = await websockets.connect(
+            url,
+            extra_headers=headers or None,
+            max_size=None,
+            ping_interval=20,
+            ping_timeout=20,
+            open_timeout=UPSTREAM_OPEN_TIMEOUT,
+        )
+    except Exception as e:
+        # Never echo the exception text to the client or logs: the Gemini upstream URL
+        # carries the API key in its query string and can surface in connection errors.
+        # The class name is enough to debug; the client just needs to know it failed.
+        logger.warning(f"omni relay upstream connect failed (uid={uid}, provider={provider}): {type(e).__name__}")
+        await _safe_close(websocket, 1011, f"omni upstream unavailable ({provider})")
+        return
+
+    try:
+        async with upstream:
 
             async def client_to_upstream():
                 while True:
-                    msg = await websocket.receive()
+                    try:
+                        msg = await asyncio.wait_for(websocket.receive(), timeout=WS_RECEIVE_TIMEOUT)
+                    except asyncio.TimeoutError:
+                        logger.info(f"omni relay idle timeout (uid={uid}, provider={provider})")
+                        return
                     if msg.get("type") == "websocket.disconnect":
                         return
                     if (text := msg.get("text")) is not None:
@@ -88,13 +131,10 @@ async def omni_relay(websocket: WebSocket, uid: str = Depends(get_current_user_u
                 t.cancel()
             for t in done:
                 if t.exception():
-                    logger.warning(f"omni relay task ended: {t.exception()}")
+                    logger.warning(f"omni relay task ended (uid={uid}): {sanitize(str(t.exception()))}")
     except WebSocketDisconnect:
         pass
     except Exception as e:
-        logger.error(f"omni relay error (uid={uid}, provider={provider}): {e}")
+        logger.error(f"omni relay error (uid={uid}, provider={provider}): {sanitize(str(e))}")
     finally:
-        try:
-            await websocket.close()
-        except Exception:
-            pass
+        await _safe_close(websocket, 1000, "")
