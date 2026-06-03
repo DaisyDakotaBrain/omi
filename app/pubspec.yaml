@@ -134,6 +134,9 @@ dependencies:
     git:
       url: https://github.com/BasedHardware/whisper_flutter_new.git
       ref: 684fb43710dd4de5538ac2da7d0b1fa405363212
+  # T-Omi Capture Core: Silero VAD (ONNX). Fed external PCM16@16kHz mono via audioStream
+  # (not the mic) from the BLE pendant decode path. See Plan-Capture-Core Task 6.
+  vad: ^0.0.8
   disk_space_2: ^1.0.11
   pasteboard: ^0.4.0
   vector_math: ^2.2.0
@@ -141,6 +144,11 @@ dependencies:
   quick_actions: ^1.0.0
 
 dependency_overrides:
+  # T-Omi Watch: local override pinned to ref 684fb437 with a UTF-8 fix to its
+  # pubspec description (upstream has raw CJK chars that break pub under a non-UTF-8
+  # Windows locale). Clone is checked out at the same commit. Re-apply in the real fork.
+  whisper_flutter_new:
+    path: C:/dev/whisper_flutter_new
   js: ^0.7.1
   uuid: ^4.4.0
   opus_flutter_ios:
@@ -188,6 +196,8 @@ flutter:
     - assets/competitor-logos/
     - shorebird.yaml
     - assets/device_assets/frame_lib.lua
+    # T-Omi Capture Core: bundled Silero v5 VAD model (offline; avoids runtime CDN fetch)
+    - assets/models/
   fonts:
     - family: "SF Pro Display"
       fonts:
