@@ -85,6 +85,7 @@ class TranscriptionQueue {
     required DateTime finishedAt,
   }) {
     if (frames.isEmpty) return;
+    debugPrint('TOMI: enqueue id=$id frames=${frames.length}');
     _queue.add(TranscriptionJob(
       id: id,
       deviceId: deviceId,
@@ -128,6 +129,7 @@ class TranscriptionQueue {
       final trimmed = trimTrailingSilence(wavPcm16Samples(wavBytes));
       final trimmedWav = WavBytesUtil.getUInt8ListBytes(trimmed, 16000);
       await File(wavPath).writeAsBytes(trimmedWav);
+      debugPrint('TOMI: process ${job.id} wav=${wavBytes.length} trimmedSamples=${trimmed.length}');
 
       // 3. On-device whisper-small (warm instance), then strip hallucinations.
       final whisper = _whisper ??=
@@ -140,6 +142,7 @@ class TranscriptionQueue {
         ),
       );
       final text = stripHallucinations(res.text);
+      debugPrint('TOMI: whisper ${job.id} raw="${res.text}" -> "$text" (${text.length} chars)');
 
       // 4. Persist (TranscriptStore drops empty transcripts).
       final transcript = Transcript(

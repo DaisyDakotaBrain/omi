@@ -70,6 +70,26 @@ class CaptureService extends ChangeNotifier {
   final List<Uint8List> _chunkFrames = [];
   DateTime? _chunkStartedAt;
 
+  // Decode/VAD is deferred off the BLE callback (it must return fast or Android
+  // drops GATT notifications → reassembly "Lost frame" → no audio). The callback
+  // only reassembles + stashes; this pump decodes → VAD, yielding between
+  // batches so BLE events keep getting serviced on the shared isolate.
+  final List<Uint8List> _pendingDecode = [];
+  bool _draining = false;
+
+  // Guards against stacking multiple BLE audio subscriptions (each stacked
+  // subscription delivers every packet again → reassembler sees duplicate
+  // sequence numbers → "Lost frame" → zero completed frames).
+  bool _connecting = false;
+  int _lastPktIdx = -1;
+  int _lastPktInt = -1;
+
+  // Instrumentation (temporary, for on-device tuning).
+  int _pkts = 0;
+  int _completedFrames = 0;
+  int _vadFrames = 0;
+  int _vadSpeech = 0;
+
   // --- Public UI state ---
   String status = 'Idle';
   List<BtDevice> devices = [];
@@ -120,8 +140,24 @@ class CaptureService extends ChangeNotifier {
   // ---------------------------------------------------------------- connecting
 
   Future<void> connect(BtDevice device) async {
-    _device = device;
-    await _connectInternal(device);
+    if (_connecting) return;
+    _connecting = true;
+    try {
+      _device = device;
+      await _teardownConnection(); // never stack subscriptions
+      await _connectInternal(device);
+    } finally {
+      _connecting = false;
+    }
+  }
+
+  Future<void> _teardownConnection() async {
+    await _audioSub?.cancel();
+    _audioSub = null;
+    try {
+      await _conn?.disconnect();
+    } catch (_) {/* best-effort */}
+    _conn = null;
   }
 
   Future<void> _connectInternal(BtDevice device) async {
@@ -164,15 +200,20 @@ class CaptureService extends ChangeNotifier {
   }
 
   void _onConnState(String deviceId, DeviceConnectionState state) {
-    if (state == DeviceConnectionState.disconnected && !_reconnecting) {
+    if (state == DeviceConnectionState.disconnected && !_reconnecting && !_connecting) {
       connected = false;
       _reconnecting = true;
       _setStatus('Reconnecting…');
-      _audioSub?.cancel();
-      _audioSub = null;
       _updateNotification();
       final d = _device;
-      if (d != null) _connectInternal(d);
+      if (d != null) {
+        // Tear down the old subscription before re-subscribing, else the new
+        // connection's notifications stack on the old → duplicate packets.
+        () async {
+          await _teardownConnection();
+          await _connectInternal(d);
+        }();
+      }
     }
   }
 
@@ -180,33 +221,74 @@ class CaptureService extends ChangeNotifier {
 
   void _onAudio(List<int> bytes) {
     if (!mute.shouldIngest()) return; // muted: drop at ingest (private)
+    if (bytes.length < 3) return;
+    final idx = bytes[0] | (bytes[1] << 8);
+    final intl = bytes[2];
+    // Drop exact consecutive duplicates from any stacked subscription.
+    if (idx == _lastPktIdx && intl == _lastPktInt) return;
+    _lastPktIdx = idx;
+    _lastPktInt = intl;
     final r = _reassembler;
     if (r == null) return;
-    r.storeFramePacket(bytes);
+    _pkts++;
+    r.storeFramePacket(bytes); // fast: reassemble only
     if (r.frames.isEmpty) return;
+    // Stash completed Opus frames; persist to WAL; defer decode+VAD to the pump.
     for (final f in r.frames) {
       final frame = Uint8List.fromList(f);
       _chunkFrames.add(frame);
       _chunkStartedAt ??= DateTime.now();
       _wal?.append(frame);
-      try {
-        _vad?.addPcm(_pcmDecoder!.transcode(frame));
-      } catch (e) {
-        debugPrint('CaptureService: VAD decode failed: $e');
-      }
+      _pendingDecode.add(frame);
+      _completedFrames++;
     }
-    // Consume + clear so frames/rawPackets don't grow unbounded (reassembly
-    // continuity is held separately in `pending`).
     r.frames.clear();
     r.rawPackets.clear();
+    _scheduleDrain();
+  }
+
+  void _scheduleDrain() {
+    if (_draining) return;
+    _draining = true;
+    scheduleMicrotask(_drainDecode);
+  }
+
+  Future<void> _drainDecode() async {
+    final dec = _pcmDecoder;
+    final vad = _vad;
+    while (_pendingDecode.isNotEmpty) {
+      // Small batch, then yield so BLE notification events keep getting
+      // serviced on the shared main isolate (prevents GATT drops).
+      var n = 0;
+      while (_pendingDecode.isNotEmpty && n < 4) {
+        final f = _pendingDecode.removeAt(0);
+        n++;
+        try {
+          if (dec != null && vad != null) vad.addPcm(dec.transcode(f));
+        } catch (e) {
+          debugPrint('TOMI: VAD decode failed: $e');
+        }
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+    _draining = false;
   }
 
   void _onVadFrame(VadFrame f) {
+    _vadFrames++;
+    if (f.isSpeech) _vadSpeech++;
+    if (_vadFrames % 50 == 0) {
+      debugPrint('TOMI: pkts=$_pkts frames=$_completedFrames lost=${_reassembler?.lost} '
+          'vad=$_vadFrames speech=$_vadSpeech chunk=${_chunkFrames.length}');
+    }
     final d = _segmenter.onFrame(f);
     if (d.finalize) _finalize(d);
   }
 
   void _finalize(SegmentDecision d) {
+    debugPrint('TOMI: finalize reason=${d.reason} hadSpeech=${d.hadSpeech} '
+        'chunkFrames=${_chunkFrames.length} pkts=$_pkts frames=$_completedFrames '
+        'lost=${_reassembler?.lost} vad=$_vadFrames speech=$_vadSpeech');
     if (_chunkFrames.isEmpty) {
       _chunkStartedAt = null;
       return;
