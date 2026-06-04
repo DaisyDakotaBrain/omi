@@ -16,9 +16,12 @@ import logging
 import uuid
 from typing import List, Optional
 
+import database.conversations as conversations_db
 import database.users as users_db
 from models.conversation import Conversation
 from models.transcript_segment import TranscriptSegment
+from utils.conversations.factory import deserialize_conversation
+from utils.executors import db_executor, run_blocking
 from utils.google_oauth import google_api_request, refresh_google_token
 from utils.http_client import get_auth_client
 from utils.log_sanitizer import sanitize
@@ -149,10 +152,8 @@ async def _upload_transcript_file(access_token: str, folder_id: str, name: str, 
 async def export_conversation_to_drive(uid: str, conversation: Conversation) -> None:
     """Best-effort export of one finished conversation's transcript to Drive."""
     try:
-        if conversation.is_locked or conversation.discarded:
-            return
-        if not (conversation.transcript_segments or []):
-            return  # nothing to export
+        if not _exportable(conversation):
+            return  # locked, discarded, or no transcript — nothing to export
 
         integration = users_db.get_integration(uid, APP_KEY)
         if not integration or not integration.get('connected'):
@@ -179,3 +180,50 @@ async def export_conversation_to_drive(uid: str, conversation: Conversation) -> 
         logger.info(f'google_drive_export: uploaded {conversation.id}.json (uid={uid})')
     except Exception as e:
         logger.error(f'google_drive_export failed (uid={uid}): {sanitize(str(e))}')
+
+
+def _exportable(conversation: Conversation) -> bool:
+    return not conversation.is_locked and not conversation.discarded and bool(conversation.transcript_segments or [])
+
+
+async def backfill_conversations_to_drive(uid: str, limit: int = 200) -> dict:
+    """Export the user's existing completed conversations to Drive (most recent first).
+
+    Resolves the access token + folder once, then uploads each conversation. Best-effort
+    per item — one failure doesn't abort the rest. Returns a small summary dict.
+    """
+    integration = users_db.get_integration(uid, APP_KEY)
+    if not integration or not integration.get('connected'):
+        return {'status': 'not_connected', 'exported': 0, 'skipped': 0}
+    if not integration.get('export_enabled', True):
+        return {'status': 'disabled', 'exported': 0, 'skipped': 0}
+
+    access_token = await refresh_google_token(uid, integration, APP_KEY)
+    if not access_token:
+        access_token = integration.get('access_token')
+    if not access_token:
+        return {'status': 'no_token', 'exported': 0, 'skipped': 0}
+
+    folder_id = await _ensure_transcripts_folder(uid, integration, access_token)
+    if not folder_id:
+        return {'status': 'no_folder', 'exported': 0, 'skipped': 0}
+
+    rows = await run_blocking(db_executor, conversations_db.get_conversations, uid, limit, 0, False, ['completed'])
+
+    exported = 0
+    skipped = 0
+    for row in rows or []:
+        try:
+            conversation = deserialize_conversation(row)
+            if not _exportable(conversation):
+                skipped += 1
+                continue
+            payload = conversation_to_drive_json(conversation)
+            await _upload_transcript_file(access_token, folder_id, f'{conversation.id}.json', payload)
+            exported += 1
+        except Exception as e:
+            skipped += 1
+            logger.error(f'google_drive_export backfill: one conversation failed (uid={uid}): {sanitize(str(e))}')
+
+    logger.info(f'google_drive_export backfill: uid={uid} exported={exported} skipped={skipped}')
+    return {'status': 'ok', 'exported': exported, 'skipped': skipped}

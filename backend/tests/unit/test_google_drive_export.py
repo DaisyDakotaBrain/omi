@@ -16,10 +16,11 @@ os.environ.setdefault(
     "omi_ZwB2ZNqB2HHpMK6wStk7sTpavJiPTFg7gXUHnc4tFABPU6pZ2c2DKgehtfgi4RZv",
 )
 
-# Stub database.users wholesale — its real import chain pulls firestore/stripe/
-# cachetools/etc. The export module only calls get_integration/set_integration on it,
-# and those are patched per-test.
+# Stub database.users / database.conversations wholesale — their real import chains
+# pull firestore/stripe/cachetools/etc. The export module only calls a couple of
+# functions on them, which are patched per-test.
 sys.modules["database.users"] = MagicMock()
+sys.modules["database.conversations"] = MagicMock()
 
 from models.conversation import Conversation  # noqa: E402
 from models.structured import Structured  # noqa: E402
@@ -170,6 +171,52 @@ class TestExportGating(unittest.IsolatedAsyncioTestCase):
             ge.users_db, "get_integration", return_value={"connected": True, "refresh_token": "r"}
         ), p_refresh, p_folder, patch.object(ge, "_upload_transcript_file", AsyncMock(side_effect=Exception("boom"))):
             await ge.export_conversation_to_drive("u", _make_conversation())  # should not raise
+
+
+class TestBackfill(unittest.IsolatedAsyncioTestCase):
+    async def test_not_connected_returns_status(self):
+        with patch.object(ge.users_db, "get_integration", return_value=None), patch.object(
+            ge, "_upload_transcript_file", AsyncMock()
+        ) as upload:
+            result = await ge.backfill_conversations_to_drive("u")
+        self.assertEqual(result["status"], "not_connected")
+        upload.assert_not_awaited()
+
+    async def test_exports_only_exportable_conversations(self):
+        rows = [
+            _make_conversation(id="c1"),  # exportable
+            _make_conversation(id="c2", is_locked=True),  # skipped
+            _make_conversation(id="c3", segments=[]),  # skipped (empty)
+            _make_conversation(id="c4"),  # exportable
+        ]
+        with patch.object(
+            ge.users_db, "get_integration", return_value={"connected": True, "refresh_token": "r"}
+        ), patch.object(ge, "refresh_google_token", AsyncMock(return_value="tok")), patch.object(
+            ge, "_ensure_transcripts_folder", AsyncMock(return_value="folder1")
+        ), patch.object(
+            ge.conversations_db, "get_conversations", return_value=rows
+        ), patch.object(
+            ge, "_upload_transcript_file", AsyncMock(return_value={"id": "f"})
+        ) as upload:
+            result = await ge.backfill_conversations_to_drive("u", limit=10)
+        self.assertEqual(result, {"status": "ok", "exported": 2, "skipped": 2})
+        self.assertEqual(upload.await_count, 2)
+        uploaded_names = sorted(call.args[2] for call in upload.await_args_list)
+        self.assertEqual(uploaded_names, ["c1.json", "c4.json"])
+
+    async def test_one_failure_does_not_abort_rest(self):
+        rows = [_make_conversation(id="c1"), _make_conversation(id="c2")]
+        with patch.object(
+            ge.users_db, "get_integration", return_value={"connected": True, "refresh_token": "r"}
+        ), patch.object(ge, "refresh_google_token", AsyncMock(return_value="tok")), patch.object(
+            ge, "_ensure_transcripts_folder", AsyncMock(return_value="folder1")
+        ), patch.object(
+            ge.conversations_db, "get_conversations", return_value=rows
+        ), patch.object(
+            ge, "_upload_transcript_file", AsyncMock(side_effect=[Exception("boom"), {"id": "f"}])
+        ):
+            result = await ge.backfill_conversations_to_drive("u")
+        self.assertEqual(result, {"status": "ok", "exported": 1, "skipped": 1})
 
 
 if __name__ == "__main__":

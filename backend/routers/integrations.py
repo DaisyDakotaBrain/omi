@@ -11,10 +11,14 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 import httpx
 
+import asyncio
+
 import database.users as users_db
 import database.redis_db as redis_db
 from utils.other import endpoints as auth
 from utils.log_sanitizer import sanitize
+from utils.executors import submit_with_context, postprocess_executor
+from utils.conversations.google_drive_export import backfill_conversations_to_drive
 import logging
 
 logger = logging.getLogger(__name__)
@@ -271,6 +275,26 @@ def set_google_drive_export(data: DriveExportToggle, uid: str = Depends(auth.get
     """Enable or pause exporting finished-conversation transcripts to the user's Drive."""
     users_db.set_google_drive_export_enabled(uid, data.export_enabled)
     return {"status": "ok", "export_enabled": data.export_enabled}
+
+
+class DriveBackfillRequest(BaseModel):
+    limit: int = Field(default=200, ge=1, le=1000, description="Max existing conversations to export, newest first")
+
+
+@router.post("/v1/integrations/google-drive/backfill", tags=['integrations'])
+def trigger_google_drive_backfill(
+    data: DriveBackfillRequest = DriveBackfillRequest(), uid: str = Depends(auth.get_current_user_uid)
+):
+    """Export the user's existing conversations to Drive (one-time, runs in background)."""
+    integration = users_db.get_integration(uid, 'google_drive')
+    if not integration or not integration.get('connected'):
+        raise HTTPException(status_code=400, detail="Google Drive is not connected")
+
+    def _run_backfill():
+        asyncio.run(backfill_conversations_to_drive(uid, data.limit))
+
+    submit_with_context(postprocess_executor, _run_backfill)
+    return {"status": "started", "limit": data.limit}
 
 
 @router.put("/v1/integrations/apple-health/sync", tags=['integrations'])
