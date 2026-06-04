@@ -11,6 +11,7 @@ import 'package:opus_flutter/opus_flutter.dart' as opus_flutter;
 import 'package:omi/tomi/capture/capture_home.dart';
 import 'package:omi/tomi/capture/capture_service.dart';
 import 'package:omi/tomi/capture/tomi_foreground_task.dart';
+import 'package:omi/tomi/theme/tomi_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -37,7 +38,7 @@ class TomiApp extends StatelessWidget {
     return MaterialApp(
       title: 'T-Omi',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark(useMaterial3: true),
+      theme: tomiTheme(),
       home: CaptureHome(service: service),
     );
   }
