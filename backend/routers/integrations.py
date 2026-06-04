@@ -19,6 +19,7 @@ from utils.other import endpoints as auth
 from utils.log_sanitizer import sanitize
 from utils.executors import submit_with_context, postprocess_executor
 from utils.conversations.google_drive_export import backfill_conversations_to_drive, get_drive_export_status
+from utils.google_oauth import encrypt_integration_tokens
 import logging
 
 logger = logging.getLogger(__name__)
@@ -283,7 +284,8 @@ class DriveBackfillRequest(BaseModel):
 
 @router.post("/v1/integrations/google-drive/backfill", tags=['integrations'])
 def trigger_google_drive_backfill(
-    data: DriveBackfillRequest = DriveBackfillRequest(), uid: str = Depends(auth.get_current_user_uid)
+    data: DriveBackfillRequest = DriveBackfillRequest(),
+    uid: str = Depends(auth.with_rate_limit(auth.get_current_user_uid, "integrations:google_drive_backfill")),
 ):
     """Export the user's existing conversations to Drive (one-time, runs in background)."""
     integration = users_db.get_integration(uid, 'google_drive')
@@ -298,7 +300,9 @@ def trigger_google_drive_backfill(
 
 
 @router.get("/v1/integrations/google-drive/status", tags=['integrations'])
-async def get_google_drive_status(uid: str = Depends(auth.get_current_user_uid)):
+async def get_google_drive_status(
+    uid: str = Depends(auth.with_rate_limit(auth.get_current_user_uid, "integrations:google_drive_status")),
+):
     """Drive export status + a live count of exported transcripts (sanity-check the sync)."""
     return await get_drive_export_status(uid)
 
@@ -545,6 +549,10 @@ async def handle_oauth_callback(
                 integration_data.update(additional_data)
             except Exception as e:
                 logger.error(f'{app_key}: Error fetching additional data: {e}')
+
+            # Drive tokens are stored encrypted at rest.
+            if app_key == 'google_drive':
+                encrypt_integration_tokens(uid, integration_data)
 
             # Store in Firebase
             try:

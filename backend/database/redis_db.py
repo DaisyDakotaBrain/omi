@@ -876,6 +876,27 @@ def try_acquire_daily_summary_lock(uid: str, date: str, ttl: int = 60 * 60 * 2) 
     return result is not None
 
 
+def try_acquire_google_drive_backfill_lock(uid: str, ttl: int = 1800) -> bool:
+    """Prevent overlapping Drive transcript backfills for a user.
+
+    Returns True if acquired. Auto-expires after ttl as a safety net if the process
+    dies mid-run. Fails open (returns True) if Redis is unavailable so the feature
+    still works.
+    """
+    try:
+        return r.set(f'users:{uid}:google_drive_backfill_lock', '1', ex=ttl, nx=True) is not None
+    except Exception:
+        return True
+
+
+def release_google_drive_backfill_lock(uid: str) -> None:
+    """Release the Drive backfill lock when the run completes."""
+    try:
+        r.delete(f'users:{uid}:google_drive_backfill_lock')
+    except Exception:
+        pass
+
+
 @try_catch_decorator
 def set_credits_invalidation_signal(uid: str, ttl: int = 120):
     """Signal active WebSocket sessions to refresh credits immediately.

@@ -21,8 +21,10 @@ os.environ.setdefault(
 # functions on them, which are patched per-test.
 sys.modules["database.users"] = MagicMock()
 sys.modules["database.conversations"] = MagicMock()
+sys.modules["database.redis_db"] = MagicMock()
 
 from models.conversation import Conversation  # noqa: E402
+from utils.google_oauth import decrypt_token, encrypt_token  # noqa: E402
 from models.structured import Structured  # noqa: E402
 from models.transcript_segment import TranscriptSegment  # noqa: E402
 from utils.conversations import google_drive_export as ge  # noqa: E402
@@ -252,6 +254,64 @@ class TestStatus(unittest.IsolatedAsyncioTestCase):
             status = await ge.get_drive_export_status("u")
         self.assertEqual(status["error"], "list_failed")
         self.assertIsNone(status["transcript_count"])
+
+
+class TestUpsertIdempotency(unittest.IsolatedAsyncioTestCase):
+    async def test_updates_in_place_when_file_exists(self):
+        with patch.object(ge, "_find_file_id", AsyncMock(return_value="existing-id")), patch.object(
+            ge, "_create_transcript_file", AsyncMock()
+        ) as create, patch.object(
+            ge, "_update_transcript_file", AsyncMock(return_value={"id": "existing-id"})
+        ) as update:
+            await ge._upload_transcript_file("tok", "folder", "c1.json", {"x": 1})
+        update.assert_awaited_once()
+        create.assert_not_awaited()
+        self.assertEqual(update.await_args.args[1], "existing-id")
+
+    async def test_creates_when_file_absent(self):
+        with patch.object(ge, "_find_file_id", AsyncMock(return_value=None)), patch.object(
+            ge, "_create_transcript_file", AsyncMock(return_value={"id": "new"})
+        ) as create, patch.object(ge, "_update_transcript_file", AsyncMock()) as update:
+            await ge._upload_transcript_file("tok", "folder", "c1.json", {"x": 1})
+        create.assert_awaited_once()
+        update.assert_not_awaited()
+
+
+class TestBackfillLock(unittest.IsolatedAsyncioTestCase):
+    async def test_skips_when_lock_held(self):
+        with patch.object(ge.redis_db, "try_acquire_google_drive_backfill_lock", return_value=False), patch.object(
+            ge.users_db, "get_integration"
+        ) as get_int:
+            result = await ge.backfill_conversations_to_drive("u")
+        self.assertEqual(result["status"], "already_running")
+        get_int.assert_not_called()  # bailed before doing any work
+
+    async def test_releases_lock_after_run(self):
+        with patch.object(ge.redis_db, "try_acquire_google_drive_backfill_lock", return_value=True), patch.object(
+            ge.redis_db, "release_google_drive_backfill_lock"
+        ) as release, patch.object(ge.users_db, "get_integration", return_value=None):
+            await ge.backfill_conversations_to_drive("u")
+        release.assert_called_once_with("u")
+
+
+class TestTokenEncryption(unittest.TestCase):
+    def test_round_trip(self):
+        enc = encrypt_token("uid-1", "secret-refresh-token")
+        self.assertTrue(enc.startswith("enc::"))
+        self.assertNotIn("secret-refresh-token", enc)
+        self.assertEqual(decrypt_token("uid-1", enc), "secret-refresh-token")
+
+    def test_encrypt_is_idempotent(self):
+        enc = encrypt_token("uid-1", "tok")
+        self.assertEqual(encrypt_token("uid-1", enc), enc)  # already encrypted -> unchanged
+
+    def test_decrypt_passes_through_plaintext(self):
+        # Legacy plaintext tokens (no marker) are returned unchanged.
+        self.assertEqual(decrypt_token("uid-1", "legacy-plaintext"), "legacy-plaintext")
+
+    def test_empty_values(self):
+        self.assertIsNone(encrypt_token("uid-1", None))
+        self.assertIsNone(decrypt_token("uid-1", None))
 
 
 class TestCountFilesPaging(unittest.IsolatedAsyncioTestCase):

@@ -17,12 +17,13 @@ import uuid
 from typing import List, Optional
 
 import database.conversations as conversations_db
+import database.redis_db as redis_db
 import database.users as users_db
 from models.conversation import Conversation
 from models.transcript_segment import TranscriptSegment
 from utils.conversations.factory import deserialize_conversation
 from utils.executors import db_executor, run_blocking
-from utils.google_oauth import google_api_request, refresh_google_token
+from utils.google_oauth import decrypt_token, google_api_request, refresh_google_token
 from utils.http_client import get_auth_client
 from utils.log_sanitizer import sanitize
 
@@ -130,7 +131,19 @@ def _build_multipart_body(metadata: dict, payload: dict, boundary: str) -> bytes
     return parts.encode('utf-8')
 
 
-async def _upload_transcript_file(access_token: str, folder_id: str, name: str, payload: dict) -> dict:
+async def _find_file_id(access_token: str, folder_id: str, name: str) -> Optional[str]:
+    """Return the id of an existing {name} file in the folder, or None."""
+    params = {
+        'q': f"name='{name}' and '{folder_id}' in parents and trashed=false",
+        'fields': 'files(id)',
+        'pageSize': 1,
+    }
+    resp = await google_api_request('GET', DRIVE_FILES_URL, access_token, params=params)
+    files = (resp or {}).get('files', [])
+    return files[0]['id'] if files else None
+
+
+async def _create_transcript_file(access_token: str, folder_id: str, name: str, payload: dict) -> dict:
     boundary = 'omi_' + uuid.uuid4().hex
     metadata = {'name': name, 'parents': [folder_id]}
     body = _build_multipart_body(metadata, payload, boundary)
@@ -145,8 +158,34 @@ async def _upload_transcript_file(access_token: str, folder_id: str, name: str, 
     )
     if r.status_code not in (200, 201):
         snippet = r.text[:200] if r.text else 'No error body'
-        raise Exception(f'Drive upload failed {r.status_code}: {snippet}')
+        raise Exception(f'Drive create failed {r.status_code}: {snippet}')
     return r.json()
+
+
+async def _update_transcript_file(access_token: str, file_id: str, payload: dict) -> dict:
+    url = f'https://www.googleapis.com/upload/drive/v3/files/{file_id}?uploadType=media&fields=id'
+    client = get_auth_client()
+    r = await client.patch(
+        url,
+        headers={'Authorization': f'Bearer {access_token}', 'Content-Type': 'application/json; charset=UTF-8'},
+        content=json.dumps(payload, ensure_ascii=False, indent=2).encode('utf-8'),
+    )
+    if r.status_code not in (200, 201):
+        snippet = r.text[:200] if r.text else 'No error body'
+        raise Exception(f'Drive update failed {r.status_code}: {snippet}')
+    return r.json()
+
+
+async def _upload_transcript_file(access_token: str, folder_id: str, name: str, payload: dict) -> dict:
+    """Idempotent upsert: overwrite the existing {name} file in place, else create it.
+
+    Drive doesn't dedupe by filename, so without the lookup a re-export would create
+    duplicate files. Filenames are deterministic ({conversation_id}.json).
+    """
+    existing_id = await _find_file_id(access_token, folder_id, name)
+    if existing_id:
+        return await _update_transcript_file(access_token, existing_id, payload)
+    return await _create_transcript_file(access_token, folder_id, name, payload)
 
 
 async def export_conversation_to_drive(uid: str, conversation: Conversation) -> None:
@@ -165,7 +204,7 @@ async def export_conversation_to_drive(uid: str, conversation: Conversation) -> 
         # hours apart, so the stored token is usually stale by export time.
         access_token = await refresh_google_token(uid, integration, APP_KEY)
         if not access_token:
-            access_token = integration.get('access_token')
+            access_token = decrypt_token(uid, integration.get('access_token'))
         if not access_token:
             logger.warning(f'google_drive_export: no usable token (uid={uid})')
             return
@@ -190,43 +229,49 @@ async def backfill_conversations_to_drive(uid: str, limit: int = 200) -> dict:
     """Export the user's existing completed conversations to Drive (most recent first).
 
     Resolves the access token + folder once, then uploads each conversation. Best-effort
-    per item — one failure doesn't abort the rest. Returns a small summary dict.
+    per item — one failure doesn't abort the rest. A per-user lock prevents overlapping
+    runs (which would waste API calls). Returns a small summary dict.
     """
-    integration = users_db.get_integration(uid, APP_KEY)
-    if not integration or not integration.get('connected'):
-        return {'status': 'not_connected', 'exported': 0, 'skipped': 0}
-    if not integration.get('export_enabled', True):
-        return {'status': 'disabled', 'exported': 0, 'skipped': 0}
+    if not redis_db.try_acquire_google_drive_backfill_lock(uid):
+        return {'status': 'already_running', 'exported': 0, 'skipped': 0}
+    try:
+        integration = users_db.get_integration(uid, APP_KEY)
+        if not integration or not integration.get('connected'):
+            return {'status': 'not_connected', 'exported': 0, 'skipped': 0}
+        if not integration.get('export_enabled', True):
+            return {'status': 'disabled', 'exported': 0, 'skipped': 0}
 
-    access_token = await refresh_google_token(uid, integration, APP_KEY)
-    if not access_token:
-        access_token = integration.get('access_token')
-    if not access_token:
-        return {'status': 'no_token', 'exported': 0, 'skipped': 0}
+        access_token = await refresh_google_token(uid, integration, APP_KEY)
+        if not access_token:
+            access_token = decrypt_token(uid, integration.get('access_token'))
+        if not access_token:
+            return {'status': 'no_token', 'exported': 0, 'skipped': 0}
 
-    folder_id = await _ensure_transcripts_folder(uid, integration, access_token)
-    if not folder_id:
-        return {'status': 'no_folder', 'exported': 0, 'skipped': 0}
+        folder_id = await _ensure_transcripts_folder(uid, integration, access_token)
+        if not folder_id:
+            return {'status': 'no_folder', 'exported': 0, 'skipped': 0}
 
-    rows = await run_blocking(db_executor, conversations_db.get_conversations, uid, limit, 0, False, ['completed'])
+        rows = await run_blocking(db_executor, conversations_db.get_conversations, uid, limit, 0, False, ['completed'])
 
-    exported = 0
-    skipped = 0
-    for row in rows or []:
-        try:
-            conversation = deserialize_conversation(row)
-            if not _exportable(conversation):
+        exported = 0
+        skipped = 0
+        for row in rows or []:
+            try:
+                conversation = deserialize_conversation(row)
+                if not _exportable(conversation):
+                    skipped += 1
+                    continue
+                payload = conversation_to_drive_json(conversation)
+                await _upload_transcript_file(access_token, folder_id, f'{conversation.id}.json', payload)
+                exported += 1
+            except Exception as e:
                 skipped += 1
-                continue
-            payload = conversation_to_drive_json(conversation)
-            await _upload_transcript_file(access_token, folder_id, f'{conversation.id}.json', payload)
-            exported += 1
-        except Exception as e:
-            skipped += 1
-            logger.error(f'google_drive_export backfill: one conversation failed (uid={uid}): {sanitize(str(e))}')
+                logger.error(f'google_drive_export backfill: one conversation failed (uid={uid}): {sanitize(str(e))}')
 
-    logger.info(f'google_drive_export backfill: uid={uid} exported={exported} skipped={skipped}')
-    return {'status': 'ok', 'exported': exported, 'skipped': skipped}
+        logger.info(f'google_drive_export backfill: uid={uid} exported={exported} skipped={skipped}')
+        return {'status': 'ok', 'exported': exported, 'skipped': skipped}
+    finally:
+        redis_db.release_google_drive_backfill_lock(uid)
 
 
 async def _count_files_in_folder(access_token: str, folder_id: str) -> tuple:
@@ -270,7 +315,7 @@ async def get_drive_export_status(uid: str) -> dict:
 
     access_token = await refresh_google_token(uid, integration, APP_KEY)
     if not access_token:
-        access_token = integration.get('access_token')
+        access_token = decrypt_token(uid, integration.get('access_token'))
     if not access_token:
         return {**base, 'transcript_count': None, 'last_modified': None, 'error': 'no_token'}
 

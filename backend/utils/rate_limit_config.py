@@ -76,6 +76,10 @@ RATE_POLICIES: dict[str, tuple[int, int]] = {
     # Integration (key = app_id:uid)
     "integration:conversations": (10, 3600),
     "integration:memories": (60, 3600),
+    # Google Drive transcript export — backfill is expensive (lists + re-uploads many
+    # files), status hits the Drive API; cap both.
+    "integrations:google_drive_backfill": (3, 3600),
+    "integrations:google_drive_status": (60, 3600),
     # Phone verification uses IP-based rate_limit_dependency (pre-auth, no UID).
     # Not migrated to per-UID Lua limiter intentionally.
     # Dev API
