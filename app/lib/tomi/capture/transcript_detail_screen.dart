@@ -7,6 +7,10 @@ import 'package:flutter/material.dart';
 
 import 'package:omi/tomi/capture/capture_service.dart';
 import 'package:omi/tomi/capture/transcript.dart';
+import 'package:omi/ui/atoms/omi_badge.dart';
+import 'package:omi/ui/atoms/omi_button.dart';
+import 'package:omi/utils/responsive/responsive_helper.dart';
+import 'package:omi/utils/ui_guidelines.dart';
 
 const _suggestedTags = ['meeting', 'idea', 'private', 'todo'];
 
@@ -105,24 +109,27 @@ class _TranscriptDetailScreenState extends State<TranscriptDetailScreen> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(AppStyles.spacingL),
         children: [
           Text('${_t.startedAt.toLocal()} · ${_t.language}',
               style: Theme.of(context).textTheme.bodySmall),
-          const SizedBox(height: 12),
+          const SizedBox(height: AppStyles.spacingM),
           if (_locked)
             const Padding(
-              padding: EdgeInsets.only(bottom: 8),
-              child: Text('Synced — view only', style: TextStyle(fontStyle: FontStyle.italic)),
+              padding: EdgeInsets.only(bottom: AppStyles.spacingS),
+              child: Text(
+                'Synced — view only',
+                style: TextStyle(fontStyle: FontStyle.italic, color: ResponsiveHelper.textTertiary),
+              ),
             ),
           TextField(
             controller: _text,
             readOnly: _locked,
             maxLines: null,
-            decoration: const InputDecoration(labelText: 'Transcript', border: OutlineInputBorder()),
+            decoration: const InputDecoration(labelText: 'Transcript'),
           ),
-          const SizedBox(height: 16),
-          const Text('Tags', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: AppStyles.spacingL),
+          Text('Tags', style: Theme.of(context).textTheme.titleMedium),
           Wrap(
             spacing: 8,
             children: [
@@ -143,46 +150,51 @@ class _TranscriptDetailScreenState extends State<TranscriptDetailScreen> {
             ),
             TextField(
               controller: _tagInput,
-              decoration: const InputDecoration(labelText: 'Add tag', border: OutlineInputBorder()),
+              decoration: const InputDecoration(labelText: 'Add tag'),
               onSubmitted: _addTag,
             ),
           ],
-          const SizedBox(height: 16),
+          const SizedBox(height: AppStyles.spacingL),
           TextField(
             controller: _note,
             readOnly: _locked,
             maxLines: 3,
-            decoration: const InputDecoration(labelText: 'Note', border: OutlineInputBorder()),
+            decoration: const InputDecoration(labelText: 'Note'),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: AppStyles.spacingXL),
           if (!_locked)
-            FilledButton.icon(onPressed: _save, icon: const Icon(Icons.save), label: const Text('Save')),
-          const SizedBox(height: 8),
+            OmiButton(label: 'Save', icon: Icons.save, onPressed: _save),
+          const SizedBox(height: AppStyles.spacingS),
           if (!_locked)
             Row(
               children: [
                 Expanded(
-                  child: OutlinedButton.icon(
+                  child: OmiButton(
+                    label: held ? 'Release hold' : 'Hold',
+                    icon: held ? Icons.play_arrow : Icons.pause,
+                    type: OmiButtonType.neutral,
                     onPressed: _toggleHold,
-                    icon: Icon(held ? Icons.play_arrow : Icons.pause),
-                    label: Text(held ? 'Release hold' : 'Hold'),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: AppStyles.spacingS),
                 Expanded(
-                  child: FilledButton.icon(
+                  child: OmiButton(
+                    label: 'Upload now',
+                    icon: Icons.cloud_upload,
                     onPressed: _uploadNow,
-                    icon: const Icon(Icons.cloud_upload),
-                    label: const Text('Upload now'),
                   ),
                 ),
               ],
             ),
-          const SizedBox(height: 8),
-          TextButton.icon(
+          const SizedBox(height: AppStyles.spacingS),
+          // OmiButton's `text` type renders neutral grey (its `color` arg only
+          // tints the `primary` gradient), so this destructive action no longer
+          // shows red — consistent with the Omi atom's API. Handler is unchanged.
+          OmiButton(
+            label: 'Delete',
+            icon: Icons.delete_outline,
+            type: OmiButtonType.text,
             onPressed: _delete,
-            icon: const Icon(Icons.delete_outline, color: Colors.red),
-            label: const Text('Delete', style: TextStyle(color: Colors.red)),
           ),
         ],
       ),
@@ -199,19 +211,11 @@ class UploadStatusBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (String label, Color color) = switch (status) {
-      UploadStatus.pending => ('queued', Colors.grey),
-      UploadStatus.held => ('held', Colors.amber),
-      UploadStatus.uploaded => ('synced', Colors.green),
-      UploadStatus.errored => ('failed', Colors.red),
+      UploadStatus.pending => ('queued', ResponsiveHelper.textTertiary),
+      UploadStatus.held => ('held', ResponsiveHelper.warningColor),
+      UploadStatus.uploaded => ('synced', ResponsiveHelper.successColor),
+      UploadStatus.errored => ('failed', ResponsiveHelper.errorColor),
     };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.2),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Text(label,
-          style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
-    );
+    return OmiBadge(label: label, color: color, fontSize: 12);
   }
 }
