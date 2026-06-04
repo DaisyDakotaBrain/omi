@@ -80,6 +80,42 @@ def decrypt(encrypted_data: str, uid: str) -> str:
         return encrypted_data
 
 
+# Marker prefixing an encrypted token at rest. Values without it are treated as legacy
+# plaintext, so decrypt is backward-compatible and a value gets upgraded to encrypted on
+# the next write.
+TOKEN_ENC_PREFIX = 'enc::'
+
+
+def encrypt_token(uid: str, value):
+    """Encrypt a token string for storage (idempotent; passes through empties)."""
+    if not value or not isinstance(value, str) or value.startswith(TOKEN_ENC_PREFIX):
+        return value
+    return TOKEN_ENC_PREFIX + encrypt(value, uid)
+
+
+def decrypt_token(uid: str, value):
+    """Decrypt a stored token; pass through legacy plaintext unchanged."""
+    if isinstance(value, str) and value.startswith(TOKEN_ENC_PREFIX):
+        return decrypt(value[len(TOKEN_ENC_PREFIX) :], uid)
+    return value
+
+
+def encrypt_token_fields(uid: str, data: dict, fields=('access_token', 'refresh_token')) -> dict:
+    """Encrypt the named token fields of an integration dict in place (for storage)."""
+    for k in fields:
+        if data.get(k):
+            data[k] = encrypt_token(uid, data[k])
+    return data
+
+
+def decrypt_token_fields(uid: str, data: dict, fields=('access_token', 'refresh_token')) -> dict:
+    """Decrypt the named token fields of an integration dict in place (after a read)."""
+    for k in fields:
+        if data.get(k):
+            data[k] = decrypt_token(uid, data[k])
+    return data
+
+
 def encrypt_audio_chunk(data: bytes, uid: str) -> bytes:
     """
     Encrypt audio chunk and return length-prefixed binary format.

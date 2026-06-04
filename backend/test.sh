@@ -129,6 +129,7 @@ pytest tests/unit/test_omni_relay.py -v
 pytest tests/unit/test_auto_model.py -v
 pytest tests/unit/test_google_drive_export.py -v
 pytest tests/unit/test_integration_base_retry.py -v
+pytest tests/unit/test_integration_token_encryption.py -v
 
 # Fair-use integration tests (require Redis; skip gracefully if unavailable)
 if redis-cli ping >/dev/null 2>&1; then

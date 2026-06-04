@@ -23,7 +23,7 @@ from models.conversation import Conversation
 from models.transcript_segment import TranscriptSegment
 from utils.conversations.factory import deserialize_conversation
 from utils.executors import db_executor, run_blocking
-from utils.google_oauth import decrypt_token, google_api_request, refresh_google_token
+from utils.google_oauth import google_api_request, refresh_google_token
 from utils.http_client import get_auth_client
 from utils.log_sanitizer import sanitize
 
@@ -210,7 +210,7 @@ async def export_conversation_to_drive(uid: str, conversation: Conversation) -> 
         # hours apart, so the stored token is usually stale by export time.
         access_token = await refresh_google_token(uid, integration, APP_KEY)
         if not access_token:
-            access_token = decrypt_token(uid, integration.get('access_token'))
+            access_token = integration.get('access_token')
         if not access_token:
             logger.warning(f'google_drive_export: no usable token (uid={uid})')
             return
@@ -249,7 +249,7 @@ async def backfill_conversations_to_drive(uid: str, limit: int = 200) -> dict:
 
         access_token = await refresh_google_token(uid, integration, APP_KEY)
         if not access_token:
-            access_token = decrypt_token(uid, integration.get('access_token'))
+            access_token = integration.get('access_token')
         if not access_token:
             return {'status': 'no_token', 'exported': 0, 'skipped': 0}
 
@@ -321,7 +321,7 @@ async def get_drive_export_status(uid: str) -> dict:
 
     access_token = await refresh_google_token(uid, integration, APP_KEY)
     if not access_token:
-        access_token = decrypt_token(uid, integration.get('access_token'))
+        access_token = integration.get('access_token')
     if not access_token:
         return {**base, 'transcript_count': None, 'last_modified': None, 'error': 'no_token'}
 

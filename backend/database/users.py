@@ -8,6 +8,7 @@ from ._client import db, document_id_from_seed
 from database.redis_db import try_acquire_user_platform_write_lock
 from models.users import Subscription, PlanLimits, PlanType, SubscriptionStatus
 from utils.subscription import get_default_basic_subscription
+from utils import encryption
 import logging
 
 logger = logging.getLogger(__name__)
@@ -1132,13 +1133,18 @@ def get_integration(uid: str, app_key: str) -> Optional[dict]:
     doc = integration_ref.get()
 
     if doc.exists:
-        return doc.to_dict()
+        # OAuth tokens are encrypted at rest — decrypt for the caller (legacy plaintext
+        # passes through unchanged).
+        return encryption.decrypt_token_fields(uid, doc.to_dict())
     return None
 
 
 def set_integration(uid: str, app_key: str, data: dict) -> None:
     """
     Save or update an integration connection.
+
+    OAuth access/refresh tokens are encrypted at rest before storage. Callers keep
+    plaintext in their `data` dict (we encrypt a copy), so in-memory use is unaffected.
 
     Args:
         uid: User ID
@@ -1153,7 +1159,8 @@ def set_integration(uid: str, app_key: str, data: dict) -> None:
     if not integration_ref.get().exists:
         data['created_at'] = datetime.now(timezone.utc)
 
-    integration_ref.set(data, merge=True)
+    to_store = encryption.encrypt_token_fields(uid, dict(data))
+    integration_ref.set(to_store, merge=True)
 
 
 def delete_integration(uid: str, app_key: str) -> bool:

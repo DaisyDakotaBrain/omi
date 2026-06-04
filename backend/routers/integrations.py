@@ -19,7 +19,6 @@ from utils.other import endpoints as auth
 from utils.log_sanitizer import sanitize
 from utils.executors import submit_with_context, postprocess_executor
 from utils.conversations.google_drive_export import backfill_conversations_to_drive, get_drive_export_status
-from utils.google_oauth import encrypt_integration_tokens
 import logging
 
 logger = logging.getLogger(__name__)
@@ -550,11 +549,7 @@ async def handle_oauth_callback(
             except Exception as e:
                 logger.error(f'{app_key}: Error fetching additional data: {e}')
 
-            # Drive tokens are stored encrypted at rest.
-            if app_key == 'google_drive':
-                encrypt_integration_tokens(uid, integration_data)
-
-            # Store in Firebase
+            # Store in Firebase (set_integration encrypts OAuth tokens at rest).
             try:
                 users_db.set_integration(uid, app_key, integration_data)
             except Exception as e:

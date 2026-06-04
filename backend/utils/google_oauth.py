@@ -12,37 +12,14 @@ import os
 from typing import Optional
 
 import database.users as users_db
-from utils import encryption
+
+# Re-exported for callers/tests; token encryption now happens transparently at the
+# integration storage boundary (database.users.set_integration / get_integration).
+from utils.encryption import decrypt_token, encrypt_token  # noqa: F401
 from utils.http_client import get_auth_client
 import logging
 
 logger = logging.getLogger(__name__)
-
-# Marker prefixing an encrypted token at rest. Tokens without it are legacy plaintext,
-# so decrypt is backward-compatible and writes upgrade tokens to encrypted on next save.
-_ENC_PREFIX = 'enc::'
-
-
-def encrypt_token(uid: str, value: Optional[str]) -> Optional[str]:
-    """Encrypt a token string for storage (idempotent: won't double-encrypt)."""
-    if not value or value.startswith(_ENC_PREFIX):
-        return value
-    return _ENC_PREFIX + encryption.encrypt(value, uid)
-
-
-def decrypt_token(uid: str, value: Optional[str]) -> Optional[str]:
-    """Decrypt a stored token; pass through legacy plaintext unchanged."""
-    if isinstance(value, str) and value.startswith(_ENC_PREFIX):
-        return encryption.decrypt(value[len(_ENC_PREFIX) :], uid)
-    return value
-
-
-def encrypt_integration_tokens(uid: str, data: dict) -> dict:
-    """Encrypt access/refresh tokens in an integration payload in place (for storage)."""
-    for k in ('access_token', 'refresh_token'):
-        if data.get(k):
-            data[k] = encrypt_token(uid, data[k])
-    return data
 
 
 async def refresh_google_token(uid: str, integration: dict, app_key: str = 'google_calendar') -> Optional[str]:
@@ -50,21 +27,21 @@ async def refresh_google_token(uid: str, integration: dict, app_key: str = 'goog
     Refresh a Google access token using the stored refresh token.
 
     All Google integrations share the same OAuth client (GOOGLE_CLIENT_ID/SECRET);
-    `app_key` selects which integration document the refreshed token is written back
-    to (defaults to 'google_calendar' for backward compatibility with existing callers).
+    `app_key` selects which integration document the refreshed token is written back to
+    (defaults to 'google_calendar' for backward compatibility with existing callers).
 
-    Tokens for app_key 'google_drive' are stored encrypted at rest; this transparently
-    decrypts the refresh token for use and re-encrypts the new access token on write.
+    The `integration` dict is expected to hold plaintext tokens (get_integration decrypts
+    on read); the new access token is persisted via set_integration, which re-encrypts.
 
     Args:
         uid: User ID
-        integration: Integration dict containing refresh_token
+        integration: Integration dict containing refresh_token (plaintext)
         app_key: Integration key to persist the refreshed access token under
 
     Returns:
-        New (plaintext) access token or None if refresh failed
+        New access token or None if refresh failed
     """
-    refresh_token = decrypt_token(uid, integration.get('refresh_token'))
+    refresh_token = integration.get('refresh_token')
     if not refresh_token:
         return None
 
@@ -91,10 +68,8 @@ async def refresh_google_token(uid: str, integration: dict, app_key: str = 'goog
             new_access_token = token_data.get('access_token')
 
             if new_access_token:
-                # Persist (encrypted for Drive); return the plaintext token for immediate use.
-                integration['access_token'] = (
-                    encrypt_token(uid, new_access_token) if app_key == 'google_drive' else new_access_token
-                )
+                # Store the new token (set_integration encrypts at rest) and return it.
+                integration['access_token'] = new_access_token
                 users_db.set_integration(uid, app_key, integration)
                 return new_access_token
     except Exception as e:
