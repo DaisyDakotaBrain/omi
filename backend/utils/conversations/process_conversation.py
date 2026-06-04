@@ -78,6 +78,7 @@ from utils.notifications import send_notification
 from utils.other.hume import get_hume, HumeJobCallbackModel, HumeJobModelPredictionResponseModel
 from utils.retrieval.rag import retrieve_rag_conversation_context
 from utils.webhooks import conversation_created_webhook
+from utils.conversations.google_drive_export import export_conversation_to_drive
 from utils.notifications import send_action_item_data_message
 from utils.task_sync import auto_sync_action_items_batch
 from utils.conversations.calendar_linking import (
@@ -854,8 +855,12 @@ def process_conversation(
         def _run_webhook():
             asyncio.run(conversation_created_webhook(uid, conversation))
 
+        def _run_drive_export():
+            asyncio.run(export_conversation_to_drive(uid, conversation))
+
         submit_with_context(postprocess_executor, _run_webhook)
         submit_with_context(postprocess_executor, update_personas_async, uid)
+        submit_with_context(postprocess_executor, _run_drive_export)
 
         # Disable important conversation for now
         # Send important conversation notification for long conversations (>30 minutes)

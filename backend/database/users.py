@@ -1177,6 +1177,24 @@ def delete_integration(uid: str, app_key: str) -> bool:
     return True
 
 
+def get_google_drive_export_enabled(uid: str) -> bool:
+    """
+    Whether finished-conversation transcripts should be exported to the user's Google Drive.
+
+    Requires the `google_drive` integration to be connected; defaults to enabled once
+    connected (an explicit `export_enabled: False` pauses exports without disconnecting).
+    """
+    integration = get_integration(uid, 'google_drive')
+    if not integration or not integration.get('connected'):
+        return False
+    return bool(integration.get('export_enabled', True))
+
+
+def set_google_drive_export_enabled(uid: str, value: bool) -> None:
+    """Toggle Drive transcript export on/off (merged into the google_drive integration doc)."""
+    set_integration(uid, 'google_drive', {'export_enabled': bool(value)})
+
+
 # **************************************
 # ***** Transcription Preferences ******
 # **************************************

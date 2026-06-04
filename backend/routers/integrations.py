@@ -32,6 +32,7 @@ templates = Jinja2Templates(directory="templates")
 # OAuth provider configurations
 OAUTH_CONFIGS = {
     'google_calendar': {'name': 'Google Calendar'},
+    'google_drive': {'name': 'Google Drive'},
 }
 
 # Provider-specific OAuth URL configuration
@@ -48,6 +49,20 @@ AUTH_PROVIDERS = {
         },
         'log_name': 'Google Calendar',
         'error_detail': 'Google Calendar not configured - GOOGLE_CLIENT_ID missing',
+    },
+    'google_drive': {
+        'client_env': 'GOOGLE_CLIENT_ID',
+        'auth_base': 'https://accounts.google.com/o/oauth2/v2/auth',
+        'redirect_path': '/v2/integrations/google-drive/callback',
+        'query': {
+            'response_type': 'code',
+            # Least-privilege: omi can only see/manage the transcript files it creates.
+            'scope': 'https://www.googleapis.com/auth/drive.file',
+            'access_type': 'offline',
+            'prompt': 'consent',
+        },
+        'log_name': 'Google Drive',
+        'error_detail': 'Google Drive not configured - GOOGLE_CLIENT_ID missing',
     },
 }
 
@@ -230,6 +245,32 @@ def delete_integration(app_key: str, uid: str = Depends(auth.get_current_user_ui
         raise HTTPException(status_code=404, detail="Integration not found")
 
     return None
+
+
+class DriveExportSettings(BaseModel):
+    """Drive transcript-export status for the current user."""
+
+    connected: bool = Field(description="Whether Google Drive is connected")
+    export_enabled: bool = Field(description="Whether finished transcripts are exported to Drive")
+
+
+class DriveExportToggle(BaseModel):
+    export_enabled: bool = Field(description="Enable or pause transcript export to Drive")
+
+
+@router.get("/v1/integrations/google-drive/export", response_model=DriveExportSettings, tags=['integrations'])
+def get_google_drive_export(uid: str = Depends(auth.get_current_user_uid)):
+    """Get whether Google Drive is connected and transcript export is enabled."""
+    integration = users_db.get_integration(uid, 'google_drive')
+    connected = bool(integration and integration.get('connected'))
+    return DriveExportSettings(connected=connected, export_enabled=users_db.get_google_drive_export_enabled(uid))
+
+
+@router.put("/v1/integrations/google-drive/export", tags=['integrations'])
+def set_google_drive_export(data: DriveExportToggle, uid: str = Depends(auth.get_current_user_uid)):
+    """Enable or pause exporting finished-conversation transcripts to the user's Drive."""
+    users_db.set_google_drive_export_enabled(uid, data.export_enabled)
+    return {"status": "ok", "export_enabled": data.export_enabled}
 
 
 @router.put("/v1/integrations/apple-health/sync", tags=['integrations'])
@@ -509,11 +550,13 @@ async def oauth_callback(
 ):
     key_map = {
         'google-calendar': 'google_calendar',
+        'google-drive': 'google_drive',
     }
     normalized_key = key_map.get(app_key, app_key)
 
     client_envs = {
         'google_calendar': ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'),
+        'google_drive': ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'),
     }
 
     if normalized_key not in client_envs:
@@ -531,10 +574,12 @@ async def oauth_callback(
     # Preserve existing redirect paths used during auth initiation
     redirect_path_map = {
         'google_calendar': '/v2/integrations/google-calendar/callback',
+        'google_drive': '/v2/integrations/google-drive/callback',
     }
     redirect_uri = f"{base_url_clean}{redirect_path_map[normalized_key]}"
 
-    if normalized_key == 'google_calendar':
+    # Google Calendar and Google Drive share the same OAuth token exchange.
+    if normalized_key in ('google_calendar', 'google_drive'):
         config = OAuthProviderConfig(
             token_endpoint='https://oauth2.googleapis.com/token',
             token_request_type='form',

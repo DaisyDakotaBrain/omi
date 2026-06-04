@@ -1,0 +1,176 @@
+"""Unit tests for the Google Drive transcript export (utils/conversations/google_drive_export.py).
+
+Covers the JSON schema rendering, the multipart upload body, the folder caching, and
+the export gating (skip when not connected / paused / locked / empty). No network or
+Firestore — all stubbed.
+"""
+
+import os
+import sys
+import unittest
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
+
+os.environ.setdefault(
+    "ENCRYPTION_SECRET",
+    "omi_ZwB2ZNqB2HHpMK6wStk7sTpavJiPTFg7gXUHnc4tFABPU6pZ2c2DKgehtfgi4RZv",
+)
+
+# Stub database.users wholesale — its real import chain pulls firestore/stripe/
+# cachetools/etc. The export module only calls get_integration/set_integration on it,
+# and those are patched per-test.
+sys.modules["database.users"] = MagicMock()
+
+from models.conversation import Conversation  # noqa: E402
+from models.structured import Structured  # noqa: E402
+from models.transcript_segment import TranscriptSegment  # noqa: E402
+from utils.conversations import google_drive_export as ge  # noqa: E402
+
+
+def _make_conversation(segments=None, **overrides):
+    base = dict(
+        id="conv123",
+        created_at=datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc),
+        started_at=datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc),
+        finished_at=datetime(2026, 6, 1, 12, 5, 0, tzinfo=timezone.utc),
+        structured=Structured(title="My Chat"),
+        transcript_segments=(
+            segments
+            if segments is not None
+            else [
+                TranscriptSegment(text="Hello there", speaker="SPEAKER_00", is_user=True, start=0.0, end=2.0),
+                TranscriptSegment(text="Hi, how are you?", speaker="SPEAKER_01", is_user=False, start=2.0, end=5.0),
+            ]
+        ),
+    )
+    base.update(overrides)
+    return Conversation(**base)
+
+
+class TestConversationToJson(unittest.TestCase):
+    def test_schema_fields(self):
+        payload = ge.conversation_to_drive_json(_make_conversation())
+        self.assertEqual(payload["schema_version"], ge.SCHEMA_VERSION)
+        self.assertEqual(payload["source"], "omi")
+        self.assertEqual(payload["conversation_id"], "conv123")
+        self.assertEqual(payload["title"], "My Chat")
+        self.assertEqual(payload["duration_seconds"], 300.0)
+        self.assertEqual(payload["created_at"], "2026-06-01T12:00:00+00:00")
+
+    def test_speakers_deduped_in_first_seen_order(self):
+        payload = ge.conversation_to_drive_json(_make_conversation())
+        self.assertEqual(payload["speakers"], ["User", "Speaker 1"])
+
+    def test_segments_and_transcript_text(self):
+        payload = ge.conversation_to_drive_json(_make_conversation())
+        self.assertEqual(len(payload["segments"]), 2)
+        self.assertEqual(
+            payload["segments"][0],
+            {
+                "speaker": "User",
+                "is_user": True,
+                "start": 0.0,
+                "end": 2.0,
+                "text": "Hello there",
+            },
+        )
+        self.assertIn("User: Hello there", payload["transcript_text"])
+        self.assertIn("Speaker 1: Hi, how are you?", payload["transcript_text"])
+
+    def test_duration_falls_back_to_last_segment_end(self):
+        conv = _make_conversation(started_at=None, finished_at=None)
+        payload = ge.conversation_to_drive_json(conv)
+        self.assertEqual(payload["duration_seconds"], 5.0)
+
+
+class TestMultipartBody(unittest.TestCase):
+    def test_body_contains_metadata_and_payload(self):
+        boundary = "testboundary"
+        body = ge._build_multipart_body({"name": "conv123.json", "parents": ["f1"]}, {"hello": "world"}, boundary)
+        text = body.decode("utf-8")
+        self.assertIn(f"--{boundary}", text)
+        self.assertIn(f"--{boundary}--", text)  # closing delimiter
+        self.assertIn('"name": "conv123.json"', text)
+        self.assertIn('"parents": ["f1"]', text)
+        self.assertIn('"hello": "world"', text)
+        self.assertIn("application/json", text)
+
+
+class TestEnsureFolder(unittest.IsolatedAsyncioTestCase):
+    async def test_uses_cached_folder_without_api_call(self):
+        integration = {"transcripts_folder_id": "cached-folder"}
+        with patch.object(ge, "google_api_request", AsyncMock()) as api:
+            folder_id = await ge._ensure_transcripts_folder("u", integration, "token")
+        self.assertEqual(folder_id, "cached-folder")
+        api.assert_not_called()
+
+    async def test_creates_and_caches_folder(self):
+        integration = {}
+        with patch.object(ge, "google_api_request", AsyncMock(return_value={"id": "new-folder"})) as api, patch.object(
+            ge.users_db, "set_integration"
+        ) as set_int:
+            folder_id = await ge._ensure_transcripts_folder("u", integration, "token")
+        self.assertEqual(folder_id, "new-folder")
+        api.assert_awaited_once()
+        self.assertEqual(integration["transcripts_folder_id"], "new-folder")
+        set_int.assert_called_once_with("u", "google_drive", {"transcripts_folder_id": "new-folder"})
+
+
+class TestExportGating(unittest.IsolatedAsyncioTestCase):
+    def _patch_pipeline(self):
+        # Patch the network steps so only gating decides whether upload happens.
+        return (
+            patch.object(ge, "refresh_google_token", AsyncMock(return_value="fresh-token")),
+            patch.object(ge, "_ensure_transcripts_folder", AsyncMock(return_value="folder1")),
+            patch.object(ge, "_upload_transcript_file", AsyncMock(return_value={"id": "file1"})),
+        )
+
+    async def _run(self, integration, conversation=None):
+        conversation = conversation or _make_conversation()
+        p_refresh, p_folder, p_upload = self._patch_pipeline()
+        with patch.object(
+            ge.users_db, "get_integration", return_value=integration
+        ), p_refresh, p_folder, p_upload as upload:
+            await ge.export_conversation_to_drive("u", conversation)
+        return upload
+
+    async def test_skips_when_not_connected(self):
+        upload = await self._run(None)
+        upload.assert_not_awaited()
+
+    async def test_skips_when_connected_false(self):
+        upload = await self._run({"connected": False})
+        upload.assert_not_awaited()
+
+    async def test_skips_when_export_disabled(self):
+        upload = await self._run({"connected": True, "export_enabled": False, "refresh_token": "r"})
+        upload.assert_not_awaited()
+
+    async def test_skips_when_locked(self):
+        conv = _make_conversation(is_locked=True)
+        upload = await self._run({"connected": True, "refresh_token": "r"}, conv)
+        upload.assert_not_awaited()
+
+    async def test_skips_when_no_segments(self):
+        conv = _make_conversation(segments=[])
+        upload = await self._run({"connected": True, "refresh_token": "r"}, conv)
+        upload.assert_not_awaited()
+
+    async def test_uploads_when_connected_and_enabled(self):
+        upload = await self._run({"connected": True, "refresh_token": "r", "access_token": "old"})
+        upload.assert_awaited_once()
+        # Filename is deterministic per conversation id.
+        args = upload.await_args.args
+        self.assertEqual(args[2], "conv123.json")
+
+    async def test_failure_is_swallowed(self):
+        # An upload exception must not propagate out of the fire-and-forget export.
+        p_refresh, p_folder, _ = self._patch_pipeline()
+        with patch.object(
+            ge.users_db, "get_integration", return_value={"connected": True, "refresh_token": "r"}
+        ), p_refresh, p_folder, patch.object(ge, "_upload_transcript_file", AsyncMock(side_effect=Exception("boom"))):
+            await ge.export_conversation_to_drive("u", _make_conversation())  # should not raise
+
+
+if __name__ == "__main__":
+    unittest.main()
