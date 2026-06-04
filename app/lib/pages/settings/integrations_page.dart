@@ -6,6 +6,7 @@ import 'package:omi/widgets/shimmer_with_timeout.dart';
 
 import 'package:omi/pages/apps/add_app.dart';
 import 'package:omi/pages/settings/apple_health_detail_page.dart';
+import 'package:omi/pages/settings/google_drive_settings_page.dart';
 import 'package:omi/providers/integration_provider.dart';
 import 'package:omi/services/apple_health_service.dart';
 import 'package:omi/services/google_calendar_service.dart';
@@ -477,6 +478,46 @@ class _IntegrationsPageState extends State<IntegrationsPage> with WidgetsBinding
     );
   }
 
+  Widget _buildGoogleDriveTile() {
+    return GestureDetector(
+      onTap: () =>
+          Navigator.push(context, MaterialPageRoute(builder: (_) => const GoogleDriveSettingsPage())),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(color: const Color(0xFF1F1F1F), borderRadius: BorderRadius.circular(12)),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: const Color(0xFF4285F4).withOpacity(0.2),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Icon(Icons.add_to_drive, color: Color(0xFF4285F4), size: 24),
+            ),
+            const SizedBox(width: 16),
+            const Expanded(
+              child: Text(
+                'Google Drive',
+                style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w400),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFF4285F4).withOpacity(0.2),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: const Icon(Icons.arrow_forward_ios, color: Color(0xFF4285F4), size: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Watch provider to rebuild when it changes
@@ -509,6 +550,7 @@ class _IntegrationsPageState extends State<IntegrationsPage> with WidgetsBinding
                 child: ListView(
                   children: [
                     ...IntegrationApp.values.map((app) => _buildAppTile(app, isLoading)),
+                    _buildGoogleDriveTile(),
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       child: Divider(color: Colors.grey.shade800, thickness: 1),

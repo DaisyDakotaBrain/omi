@@ -98,6 +98,80 @@ Future<String?> getIntegrationOAuthUrl(String appKey) async {
   }
 }
 
+/// Status of the Google Drive transcript export (connected + enabled, plus a live
+/// count from the backend status endpoint).
+class GoogleDriveExportStatus {
+  final bool connected;
+  final bool exportEnabled;
+  final int? transcriptCount;
+  final String? lastModified;
+  final String? folderId;
+
+  GoogleDriveExportStatus({
+    required this.connected,
+    required this.exportEnabled,
+    this.transcriptCount,
+    this.lastModified,
+    this.folderId,
+  });
+
+  factory GoogleDriveExportStatus.fromJson(Map<String, dynamic> json) {
+    return GoogleDriveExportStatus(
+      connected: json['connected'] as bool? ?? false,
+      exportEnabled: json['export_enabled'] as bool? ?? false,
+      transcriptCount: json['transcript_count'] as int?,
+      lastModified: json['last_modified'] as String?,
+      folderId: json['folder_id'] as String?,
+    );
+  }
+}
+
+/// GET /v1/integrations/google-drive/export — connected + export_enabled.
+Future<GoogleDriveExportStatus?> getGoogleDriveExport() async {
+  var response = await makeApiCall(
+    url: '${Env.apiBaseUrl}v1/integrations/google-drive/export',
+    headers: {},
+    method: 'GET',
+    body: '',
+  );
+  if (response == null || response.statusCode != 200) return null;
+  return GoogleDriveExportStatus.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
+}
+
+/// PUT /v1/integrations/google-drive/export — enable/pause transcript export.
+Future<bool> setGoogleDriveExportEnabled(bool enabled) async {
+  var response = await makeApiCall(
+    url: '${Env.apiBaseUrl}v1/integrations/google-drive/export',
+    headers: {},
+    method: 'PUT',
+    body: jsonEncode({'export_enabled': enabled}),
+  );
+  return response?.statusCode == 200;
+}
+
+/// POST /v1/integrations/google-drive/backfill — export existing conversations.
+Future<bool> backfillGoogleDrive({int limit = 200}) async {
+  var response = await makeApiCall(
+    url: '${Env.apiBaseUrl}v1/integrations/google-drive/backfill',
+    headers: {},
+    method: 'POST',
+    body: jsonEncode({'limit': limit}),
+  );
+  return response?.statusCode == 200;
+}
+
+/// GET /v1/integrations/google-drive/status — live count of exported transcripts.
+Future<GoogleDriveExportStatus?> getGoogleDriveStatus() async {
+  var response = await makeApiCall(
+    url: '${Env.apiBaseUrl}v1/integrations/google-drive/status',
+    headers: {},
+    method: 'GET',
+    body: '',
+  );
+  if (response == null || response.statusCode != 200) return null;
+  return GoogleDriveExportStatus.fromJson(jsonDecode(utf8.decode(response.bodyBytes)));
+}
+
 /// Sync Apple Health data to backend
 /// This sends health data collected from HealthKit to the server
 Future<bool> syncAppleHealthData(Map<String, dynamic> healthData) async {
