@@ -39,7 +39,11 @@ import 'package:omi/tomi/capture/tomi_foreground_task.dart';
 import 'package:omi/tomi/capture/transcript.dart';
 import 'package:omi/tomi/capture/transcript_store.dart';
 import 'package:omi/tomi/capture/transcription_queue.dart';
+import 'package:omi/tomi/capture/upload_decider.dart';
+import 'package:omi/tomi/capture/upload_scheduler.dart';
 import 'package:omi/tomi/capture/vad_boundary.dart';
+import 'package:omi/utils/spike/drive_uploader.dart';
+import 'package:omi/utils/spike/transcript_artifact.dart';
 
 class CaptureService extends ChangeNotifier {
   CaptureService({MuteStore? muteStore})
@@ -79,6 +83,10 @@ class CaptureService extends ChangeNotifier {
   DateTime? _lastSpeechAt;
   Timer? _silenceWatchdog;
 
+  UploadScheduler? _uploadScheduler;
+  Timer? _uploadTimer;
+  bool _sweeping = false;
+
   // Decode/VAD is deferred off the BLE callback (it must return fast or Android
   // drops GATT notifications → reassembly "Lost frame" → no audio). The callback
   // only reassembles + stashes; this pump decodes → VAD, yielding between
@@ -109,6 +117,14 @@ class CaptureService extends ChangeNotifier {
     final dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
     _modelDir = dir.path;
     _store = TranscriptStore(dir);
+    _uploadScheduler = UploadScheduler(
+      store: _store!,
+      uploader: _DriveTranscriptUploader(),
+      decider: const UploadDecider(
+        UploadConfig(graceDelay: Duration(minutes: 10), maxAttempts: 5),
+      ),
+    );
+    _uploadTimer ??= Timer.periodic(const Duration(minutes: 1), (_) => _runUploadSweep());
     _wal = ChunkWal('${dir.path}/tomi_open_chunk.wal');
 
     _vad = SileroVadDetector();
@@ -391,6 +407,31 @@ class CaptureService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Periodic auto-upload pass: upload any transcript past its grace delay,
+  /// then refresh the home list so status badges update. Guarded against overlap.
+  Future<void> _runUploadSweep() async {
+    if (_sweeping || _store == null) return;
+    _sweeping = true;
+    try {
+      await _uploadScheduler?.sweepOnce();
+      recent = await _store!.loadAll();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('TOMI: upload sweep failed: $e');
+    } finally {
+      _sweeping = false;
+    }
+  }
+
+  /// Force-upload one transcript now (bypasses the grace delay), then refresh.
+  Future<void> uploadNow(Transcript t) async {
+    await _uploadScheduler?.uploadNow(t);
+    if (_store != null) {
+      recent = await _store!.loadAll();
+      notifyListeners();
+    }
+  }
+
   void _setStatus(String s) {
     status = s;
     notifyListeners();
@@ -399,6 +440,7 @@ class CaptureService extends ChangeNotifier {
   @override
   void dispose() {
     _silenceWatchdog?.cancel();
+    _uploadTimer?.cancel();
     _audioSub?.cancel();
     _vadSub?.cancel();
     _completedSub?.cancel();
@@ -407,5 +449,19 @@ class CaptureService extends ChangeNotifier {
     _queue?.dispose();
     _conn?.disconnect();
     super.dispose();
+  }
+}
+
+/// Adapts the proven silent Drive uploader to the scheduler's interface.
+class _DriveTranscriptUploader implements TranscriptUploader {
+  @override
+  Future<bool> upload(String filename, String content) async {
+    try {
+      await uploadTranscriptToDrive(TranscriptArtifact(filename, content));
+      return true;
+    } catch (e) {
+      debugPrint('TOMI: drive upload failed for $filename: $e');
+      return false;
+    }
   }
 }
