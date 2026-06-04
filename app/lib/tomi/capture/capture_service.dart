@@ -432,6 +432,22 @@ class CaptureService extends ChangeNotifier {
     }
   }
 
+  /// Persist an edited/annotated transcript and refresh the home list.
+  Future<void> updateTranscript(Transcript t) async {
+    if (_store == null) return;
+    await _store!.save(t);
+    recent = await _store!.loadAll();
+    notifyListeners();
+  }
+
+  /// Delete a transcript locally and refresh the home list.
+  Future<void> deleteTranscript(String id) async {
+    if (_store == null) return;
+    await _store!.delete(id);
+    recent = await _store!.loadAll();
+    notifyListeners();
+  }
+
   void _setStatus(String s) {
     status = s;
     notifyListeners();
