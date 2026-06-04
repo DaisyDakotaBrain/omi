@@ -37,8 +37,13 @@ TranscriptArtifact buildTranscriptArtifact({
   required DateTime finishedAt,
   required String transcript,
   String language = 'en',
+  List<String> tags = const [],
+  String? note,
 }) {
   final filename = '${_stem(startedAt)}_omi_$id.md';
+  final tagsLine = tags.isEmpty ? '' : 'tags: ${tags.join(', ')}\n';
+  final noteText = note?.replaceAll(RegExp(r'\s*\n\s*'), ' ').trim() ?? '';
+  final noteLine = noteText.isEmpty ? '' : 'note: $noteText\n';
   final content = '---\n'
       'id: $id\n'
       'source: omi-fork\n'
@@ -47,6 +52,8 @@ TranscriptArtifact buildTranscriptArtifact({
       'finished_at: ${_iso8601(finishedAt)}\n'
       'transcription_engine: whisper-small-ondevice\n'
       'language: $language\n'
+      '$tagsLine'
+      '$noteLine'
       '---\n'
       '${transcript.trim()}\n';
   return TranscriptArtifact(filename, content);

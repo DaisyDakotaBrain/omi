@@ -73,5 +73,45 @@ void main() {
       expect(s, contains('source: omi-fork')); // artifact body present
       expect(s.endsWith('--BDRY--'), isTrue);
     });
+
+    test('emits tags as a comma-joined frontmatter line', () {
+      final a = buildTranscriptArtifact(
+        id: 'x', deviceId: 'd',
+        startedAt: DateTime.utc(2026, 1, 2, 3, 4),
+        finishedAt: DateTime.utc(2026, 1, 2, 3, 5),
+        transcript: 'hi', tags: const ['meeting', 'idea']);
+      expect(a.content, contains('\ntags: meeting, idea\n'));
+    });
+
+    test('emits note collapsed to a single line', () {
+      final a = buildTranscriptArtifact(
+        id: 'x', deviceId: 'd',
+        startedAt: DateTime.utc(2026, 1, 2, 3, 4),
+        finishedAt: DateTime.utc(2026, 1, 2, 3, 5),
+        transcript: 'hi', note: 'line one\nline two');
+      expect(a.content, contains('\nnote: line one line two\n'));
+    });
+
+    test('omits tags/note lines when empty/null (no blank keys)', () {
+      final a = buildTranscriptArtifact(
+        id: 'x', deviceId: 'd',
+        startedAt: DateTime.utc(2026, 1, 2, 3, 4),
+        finishedAt: DateTime.utc(2026, 1, 2, 3, 5),
+        transcript: 'hi');
+      expect(a.content, isNot(contains('\ntags:')));
+      expect(a.content, isNot(contains('\nnote:')));
+    });
+
+    test('tags/note keep the existing contract keys intact', () {
+      final a = buildTranscriptArtifact(
+        id: 'x', deviceId: 'd',
+        startedAt: DateTime.utc(2026, 1, 2, 3, 4),
+        finishedAt: DateTime.utc(2026, 1, 2, 3, 5),
+        transcript: 'hi', tags: const ['t'], note: 'n');
+      expect(a.content, contains('language: en'));
+      expect(a.content.startsWith('---\n'), isTrue);
+      expect(a.content, contains('\ntags: t\n'));
+      expect(a.content, contains('\nnote: n\n'));
+    });
   });
 }
