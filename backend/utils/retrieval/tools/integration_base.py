@@ -107,7 +107,7 @@ def prepare_access(
     return uid, integration, token, None
 
 
-def retry_on_auth(
+async def retry_on_auth(
     call_fn,
     call_kwargs: dict,
     refresh_fn,
@@ -121,17 +121,18 @@ def retry_on_auth(
         "token may be expired or invalid",
     ),
 ):
+    # call_fn and refresh_fn are async (Google API helpers); they must be awaited.
     try:
-        return call_fn(**call_kwargs), None
+        return await call_fn(**call_kwargs), None
     except Exception as e:
         msg = str(e)
         if any(m in msg for m in markers):
-            new_token = refresh_fn(uid, integration)
+            new_token = await refresh_fn(uid, integration)
             if new_token:
                 call_kwargs = dict(call_kwargs)
                 call_kwargs['access_token'] = new_token
                 try:
-                    return call_fn(**call_kwargs), None
+                    return await call_fn(**call_kwargs), None
                 except Exception as e2:
                     return None, f"Error after token refresh: {str(e2)}"
             return None, expired_msg
