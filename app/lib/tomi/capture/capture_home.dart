@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import 'package:omi/backend/schema/bt_device/bt_device.dart';
 import 'package:omi/tomi/capture/capture_service.dart';
+import 'package:omi/tomi/capture/transcript_detail_screen.dart';
 
 class CaptureHome extends StatelessWidget {
   const CaptureHome({super.key, required this.service});
@@ -151,6 +152,13 @@ class _ConnectedView extends StatelessWidget {
                     return ListTile(
                       title: Text(t.text, maxLines: 2, overflow: TextOverflow.ellipsis),
                       subtitle: Text(t.startedAt.toLocal().toString()),
+                      trailing: UploadStatusBadge(status: t.status),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => TranscriptDetailScreen(service: service, transcript: t),
+                        ),
+                      ),
                     );
                   },
                 ),
