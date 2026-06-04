@@ -18,7 +18,7 @@ import database.redis_db as redis_db
 from utils.other import endpoints as auth
 from utils.log_sanitizer import sanitize
 from utils.executors import submit_with_context, postprocess_executor
-from utils.conversations.google_drive_export import backfill_conversations_to_drive
+from utils.conversations.google_drive_export import backfill_conversations_to_drive, get_drive_export_status
 import logging
 
 logger = logging.getLogger(__name__)
@@ -295,6 +295,12 @@ def trigger_google_drive_backfill(
 
     submit_with_context(postprocess_executor, _run_backfill)
     return {"status": "started", "limit": data.limit}
+
+
+@router.get("/v1/integrations/google-drive/status", tags=['integrations'])
+async def get_google_drive_status(uid: str = Depends(auth.get_current_user_uid)):
+    """Drive export status + a live count of exported transcripts (sanity-check the sync)."""
+    return await get_drive_export_status(uid)
 
 
 @router.put("/v1/integrations/apple-health/sync", tags=['integrations'])

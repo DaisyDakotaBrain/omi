@@ -219,5 +219,59 @@ class TestBackfill(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"status": "ok", "exported": 1, "skipped": 1})
 
 
+class TestStatus(unittest.IsolatedAsyncioTestCase):
+    async def test_not_connected(self):
+        with patch.object(ge.users_db, "get_integration", return_value=None):
+            status = await ge.get_drive_export_status("u")
+        self.assertEqual(
+            status, {"connected": False, "export_enabled": False, "transcript_count": 0, "last_modified": None}
+        )
+
+    async def test_connected_but_never_exported(self):
+        with patch.object(ge.users_db, "get_integration", return_value={"connected": True}):
+            status = await ge.get_drive_export_status("u")
+        self.assertTrue(status["connected"])
+        self.assertEqual(status["transcript_count"], 0)
+        self.assertIsNone(status["folder_id"])
+
+    async def test_connected_reports_live_count(self):
+        integration = {"connected": True, "refresh_token": "r", "transcripts_folder_id": "f1"}
+        with patch.object(ge.users_db, "get_integration", return_value=integration), patch.object(
+            ge, "refresh_google_token", AsyncMock(return_value="tok")
+        ), patch.object(ge, "_count_files_in_folder", AsyncMock(return_value=(7, "2026-06-01T12:00:00.000Z"))):
+            status = await ge.get_drive_export_status("u")
+        self.assertEqual(status["transcript_count"], 7)
+        self.assertEqual(status["last_modified"], "2026-06-01T12:00:00.000Z")
+        self.assertEqual(status["folder_id"], "f1")
+
+    async def test_list_failure_reports_error(self):
+        integration = {"connected": True, "refresh_token": "r", "transcripts_folder_id": "f1"}
+        with patch.object(ge.users_db, "get_integration", return_value=integration), patch.object(
+            ge, "refresh_google_token", AsyncMock(return_value="tok")
+        ), patch.object(ge, "_count_files_in_folder", AsyncMock(side_effect=Exception("boom"))):
+            status = await ge.get_drive_export_status("u")
+        self.assertEqual(status["error"], "list_failed")
+        self.assertIsNone(status["transcript_count"])
+
+
+class TestCountFilesPaging(unittest.IsolatedAsyncioTestCase):
+    async def test_counts_across_pages_and_tracks_latest(self):
+        pages = [
+            {
+                "files": [
+                    {"id": "a", "modifiedTime": "2026-06-01T10:00:00Z"},
+                    {"id": "b", "modifiedTime": "2026-06-02T10:00:00Z"},
+                ],
+                "nextPageToken": "p2",
+            },
+            {"files": [{"id": "c", "modifiedTime": "2026-06-01T09:00:00Z"}]},
+        ]
+        with patch.object(ge, "google_api_request", AsyncMock(side_effect=pages)) as api:
+            count, latest = await ge._count_files_in_folder("tok", "f1")
+        self.assertEqual(count, 3)
+        self.assertEqual(latest, "2026-06-02T10:00:00Z")
+        self.assertEqual(api.await_count, 2)  # paged twice
+
+
 if __name__ == "__main__":
     unittest.main()

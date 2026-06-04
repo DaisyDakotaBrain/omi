@@ -227,3 +227,56 @@ async def backfill_conversations_to_drive(uid: str, limit: int = 200) -> dict:
 
     logger.info(f'google_drive_export backfill: uid={uid} exported={exported} skipped={skipped}')
     return {'status': 'ok', 'exported': exported, 'skipped': skipped}
+
+
+async def _count_files_in_folder(access_token: str, folder_id: str) -> tuple:
+    """Return (count, latest_modified_time) for files in the transcripts folder."""
+    count = 0
+    latest = None
+    page_token = None
+    while True:
+        params = {
+            'q': f"'{folder_id}' in parents and trashed=false",
+            'fields': 'nextPageToken,files(id,modifiedTime)',
+            'pageSize': 1000,
+        }
+        if page_token:
+            params['pageToken'] = page_token
+        resp = await google_api_request('GET', DRIVE_FILES_URL, access_token, params=params)
+        files = (resp or {}).get('files', [])
+        count += len(files)
+        for f in files:
+            mt = f.get('modifiedTime')
+            if mt and (latest is None or mt > latest):
+                latest = mt
+        page_token = (resp or {}).get('nextPageToken')
+        if not page_token:
+            break
+    return count, latest
+
+
+async def get_drive_export_status(uid: str) -> dict:
+    """Report Drive export status + a live count of exported transcripts (for sanity checks)."""
+    integration = users_db.get_integration(uid, APP_KEY)
+    if not integration or not integration.get('connected'):
+        return {'connected': False, 'export_enabled': False, 'transcript_count': 0, 'last_modified': None}
+
+    export_enabled = bool(integration.get('export_enabled', True))
+    folder_id = integration.get('transcripts_folder_id')
+    base = {'connected': True, 'export_enabled': export_enabled, 'folder_id': folder_id}
+    if not folder_id:
+        # Never exported yet — no folder created.
+        return {**base, 'transcript_count': 0, 'last_modified': None}
+
+    access_token = await refresh_google_token(uid, integration, APP_KEY)
+    if not access_token:
+        access_token = integration.get('access_token')
+    if not access_token:
+        return {**base, 'transcript_count': None, 'last_modified': None, 'error': 'no_token'}
+
+    try:
+        count, latest = await _count_files_in_folder(access_token, folder_id)
+    except Exception as e:
+        logger.error(f'google_drive_export status failed (uid={uid}): {sanitize(str(e))}')
+        return {**base, 'transcript_count': None, 'last_modified': None, 'error': 'list_failed'}
+    return {**base, 'transcript_count': count, 'last_modified': latest}
