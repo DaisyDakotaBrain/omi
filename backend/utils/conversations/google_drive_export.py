@@ -131,10 +131,16 @@ def _build_multipart_body(metadata: dict, payload: dict, boundary: str) -> bytes
     return parts.encode('utf-8')
 
 
+def _escape_drive_query_value(value: str) -> str:
+    """Escape backslashes and single quotes for a Drive query string literal."""
+    return value.replace('\\', '\\\\').replace("'", "\\'")
+
+
 async def _find_file_id(access_token: str, folder_id: str, name: str) -> Optional[str]:
     """Return the id of an existing {name} file in the folder, or None."""
+    safe_name = _escape_drive_query_value(name)
     params = {
-        'q': f"name='{name}' and '{folder_id}' in parents and trashed=false",
+        'q': f"name='{safe_name}' and '{folder_id}' in parents and trashed=false",
         'fields': 'files(id)',
         'pageSize': 1,
     }
