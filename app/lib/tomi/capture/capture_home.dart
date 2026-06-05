@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:omi/backend/schema/bt_device/bt_device.dart';
 import 'package:omi/tomi/capture/capture_service.dart';
 import 'package:omi/tomi/capture/capture_status_header.dart';
+import 'package:omi/tomi/capture/tomi_settings_screen.dart';
 import 'package:omi/tomi/capture/transcript_card.dart';
 import 'package:omi/tomi/capture/transcript_detail_screen.dart';
 import 'package:omi/ui/molecules/omi_empty_state.dart';
@@ -38,7 +39,19 @@ class CaptureHome extends StatelessWidget {
       builder: (context, _) {
         final s = service;
         return Scaffold(
-          appBar: AppBar(title: const Text('T-Omi Capture')),
+          appBar: AppBar(
+            title: const Text('T-Omi Capture'),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.settings),
+                tooltip: 'Settings',
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => TomiSettingsScreen(service: service)),
+                ),
+              ),
+            ],
+          ),
           body: Padding(
             padding: const EdgeInsets.all(AppStyles.spacingL),
             child: Column(
