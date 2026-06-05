@@ -28,7 +28,7 @@ Transcript due({UploadStatus status = UploadStatus.pending, int attempts = 0}) =
     attempts: attempts);
 
 void main() {
-  final now = DateTime.utc(2026, 6, 3, 20); // 1h after finishedAt => past grace
+  final now = DateTime.utc(2026, 6, 3, 23); // past the 22:00 daily sync boundary => due
   late Directory tmp;
   late TranscriptStore store;
 
