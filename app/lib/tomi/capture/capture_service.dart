@@ -211,6 +211,10 @@ class CaptureService extends ChangeNotifier {
         connected = true;
         deviceName = device.name;
         _reconnecting = false;
+        // Start the foreground service now that capture is active (keeps the
+        // process alive while backgrounded). It's NOT started at launch — only
+        // while actually connected — so it doesn't hold the CPU awake when idle.
+        await startTomiForegroundService(muted: mute.isMuted);
         _setStatus(mute.isMuted ? 'Connected · muted' : 'Connected · recording');
         await _updateNotification();
 
@@ -226,6 +230,10 @@ class CaptureService extends ChangeNotifier {
       }
     }
     connected = false;
+    _reconnecting = false;
+    // Reconnect exhausted → idle. Stop the foreground service so it doesn't hold
+    // the CPU awake forever waiting for a pendant that isn't coming back.
+    await stopTomiForegroundService();
     _setStatus('Connect failed — tap to retry');
   }
 

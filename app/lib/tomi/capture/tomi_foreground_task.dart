@@ -72,3 +72,13 @@ Future<void> startTomiForegroundService({required bool muted}) async {
     );
   }
 }
+
+/// Stop the foreground service (drops the wakelock + persistent notification).
+/// Call when capture is idle — not connected and not reconnecting — so the
+/// service doesn't run (and hold the CPU awake) forever. Safe to call when it
+/// isn't running.
+Future<void> stopTomiForegroundService() async {
+  if (await FlutterForegroundTask.isRunningService) {
+    await FlutterForegroundTask.stopService();
+  }
+}

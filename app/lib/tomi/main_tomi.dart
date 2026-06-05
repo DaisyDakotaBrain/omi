@@ -10,7 +10,6 @@ import 'package:opus_flutter/opus_flutter.dart' as opus_flutter;
 
 import 'package:omi/tomi/capture/capture_home.dart';
 import 'package:omi/tomi/capture/capture_service.dart';
-import 'package:omi/tomi/capture/tomi_foreground_task.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,7 +21,8 @@ Future<void> main() async {
 
   final service = CaptureService();
   await service.init();
-  await startTomiForegroundService(muted: service.isMuted);
+  // The foreground service is started on connect (see CaptureService), not at
+  // launch — so an idle, never-connected app doesn't hold the CPU awake.
 
   runApp(TomiApp(service: service));
 }
