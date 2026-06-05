@@ -31,6 +31,7 @@ import 'package:omi/utils/audio/audio_transcoder.dart';
 import 'package:omi/utils/audio/wav_bytes.dart';
 
 import 'package:omi/tomi/capture/chunk_wal.dart';
+import 'package:omi/tomi/capture/open_chunk_cap.dart';
 import 'package:omi/tomi/capture/mute_controller.dart';
 import 'package:omi/tomi/capture/prefs_mute_store.dart';
 import 'package:omi/tomi/capture/segmenter_core.dart';
@@ -79,6 +80,12 @@ class CaptureService extends ChangeNotifier {
   // watchdog finalizes a speech-bearing chunk after this much real time with no
   // speech, regardless of whether frames keep arriving.
   static const int _silenceGapMs = 90000; // finalize a conversation after 90s quiet
+  // Decode-independent wall-clock hard cap on the open chunk. The segmenter
+  // splits speech via VAD frames, but if the decode/VAD path stalls the segmenter
+  // freezes while raw frames keep appending to the WAL → unbounded growth (a 228MB
+  // WAL caused a startup-recovery ANR, bug-049). Set above the segmenter's 10-min
+  // maxCap so it only fires when the normal split path didn't.
+  static const int _maxOpenChunkMs = 660000; // 11 min
   bool _chunkHasSpeech = false;
   DateTime? _lastSpeechAt;
   Timer? _silenceWatchdog;
@@ -296,6 +303,28 @@ class CaptureService extends ChangeNotifier {
   }
 
   void _checkSilenceGap() {
+    // Decode-independent open-chunk hard cap (bug-049): bound WAL + memory growth
+    // even when the VAD/segmenter is starved (e.g. per-frame Opus decode errors)
+    // and never finalizes. Runs off wall-clock, not VAD frames.
+    switch (openChunkCapDecision(
+      hasFrames: _chunkFrames.isNotEmpty,
+      startedAt: _chunkStartedAt,
+      now: DateTime.now(),
+      hadSpeech: _chunkHasSpeech,
+      maxOpenMs: _maxOpenChunkMs,
+    )) {
+      case OpenChunkCapAction.finalize:
+        debugPrint('TOMI: open-chunk hard-cap finalize (wall-clock, had speech)');
+        _segmenter.reset();
+        _finalize(const SegmentDecision(true, reason: FinalizeReason.maxCap, hadSpeech: true));
+        return;
+      case OpenChunkCapAction.drop:
+        _dropOpenChunk();
+        return;
+      case OpenChunkCapAction.none:
+        break;
+    }
+
     if (!_chunkHasSpeech || _chunkFrames.isEmpty) return;
     final last = _lastSpeechAt;
     if (last == null) return;
@@ -304,6 +333,18 @@ class CaptureService extends ChangeNotifier {
       _segmenter.reset();
       _finalize(const SegmentDecision(true, reason: FinalizeReason.silenceGap, hadSpeech: true));
     }
+  }
+
+  /// Hard-cap drop: discard a no-speech open chunk that overran the cap (don't
+  /// transcribe hours of ambient noise) and reset the buffer + WAL. See bug-049.
+  void _dropOpenChunk() {
+    debugPrint('TOMI: open-chunk hard-cap DROP of ${_chunkFrames.length} no-speech frames (bug-049)');
+    _segmenter.reset();
+    _chunkFrames.clear();
+    _chunkStartedAt = null;
+    _chunkHasSpeech = false;
+    _lastSpeechAt = null;
+    _rewriteWal(const []);
   }
 
   void _onVadFrame(VadFrame f) {
