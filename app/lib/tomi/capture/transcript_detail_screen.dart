@@ -187,14 +187,13 @@ class _TranscriptDetailScreenState extends State<TranscriptDetailScreen> {
               ],
             ),
           const SizedBox(height: AppStyles.spacingS),
-          // OmiButton's `text` type renders neutral grey (its `color` arg only
-          // tints the `primary` gradient), so this destructive action no longer
-          // shows red — consistent with the Omi atom's API. Handler is unchanged.
-          OmiButton(
-            label: 'Delete',
-            icon: Icons.delete_outline,
-            type: OmiButtonType.text,
+          // Destructive action signals red. The shared OmiButton `text` type
+          // hardcodes grey (and `ui/` atoms are read-only), so this is a local
+          // red text-button. Handler is unchanged.
+          TextButton.icon(
             onPressed: _delete,
+            icon: const Icon(Icons.delete_outline, size: 18, color: ResponsiveHelper.errorColor),
+            label: const Text('Delete', style: TextStyle(color: ResponsiveHelper.errorColor)),
           ),
         ],
       ),
