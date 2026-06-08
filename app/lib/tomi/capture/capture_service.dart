@@ -66,6 +66,7 @@ class CaptureService extends ChangeNotifier {
   DeviceConnection? _conn;
   BtDevice? _device;
   StreamSubscription? _audioSub;
+  StreamSubscription? _batterySub;
   StreamSubscription<VadFrame>? _vadSub;
   StreamSubscription<Transcript>? _completedSub;
   bool _recovered = false;
@@ -114,6 +115,7 @@ class CaptureService extends ChangeNotifier {
   String? deviceName;
   bool connected = false;
   List<Transcript> recent = [];
+  int? batteryPercent; // pendant battery %, null when unknown/disconnected
 
   bool get isMuted => mute.isMuted;
 
@@ -184,6 +186,9 @@ class CaptureService extends ChangeNotifier {
   Future<void> _teardownConnection() async {
     await _audioSub?.cancel();
     _audioSub = null;
+    await _batterySub?.cancel();
+    _batterySub = null;
+    batteryPercent = null;
     try {
       await _conn?.disconnect();
     } catch (_) {/* best-effort */}
@@ -207,6 +212,16 @@ class CaptureService extends ChangeNotifier {
         _completedSub ??= _queue!.completed.listen(_onTranscriptCompleted);
 
         _audioSub = await conn.getBleAudioBytesListener(onAudioBytesReceived: _onAudio);
+
+        // Battery: an immediate reading + live updates (drives the low-battery
+        // warning in the status header — the software heads-up for a dying pendant).
+        try {
+          batteryPercent = await conn.retrieveBatteryLevel();
+        } catch (_) {/* best-effort */}
+        _batterySub = await conn.getBleBatteryLevelListener(onBatteryLevelChange: (p) {
+          batteryPercent = p;
+          notifyListeners();
+        });
 
         connected = true;
         deviceName = device.name;

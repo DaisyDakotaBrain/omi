@@ -48,6 +48,7 @@ class CaptureHome extends StatelessWidget {
                   connected: s.connected,
                   muted: s.isMuted,
                   deviceName: s.deviceName,
+                  batteryPercent: s.batteryPercent,
                   onTap: s.connected ? s.toggleMute : null,
                 ),
                 const SizedBox(height: AppStyles.spacingS),
