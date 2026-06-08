@@ -6,6 +6,7 @@ library;
 import 'package:flutter/material.dart';
 
 import 'package:omi/tomi/capture/capture_service.dart';
+import 'package:omi/tomi/capture/conversation_summary.dart';
 import 'package:omi/tomi/capture/transcript.dart';
 import 'package:omi/ui/atoms/omi_badge.dart';
 import 'package:omi/ui/atoms/omi_button.dart';
@@ -129,6 +130,29 @@ class _TranscriptDetailScreenState extends State<TranscriptDetailScreen> {
             decoration: const InputDecoration(labelText: 'Transcript'),
           ),
           const SizedBox(height: AppStyles.spacingL),
+          if (extractActionItems(_t.text).isNotEmpty) ...[
+            Text('Action items', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: AppStyles.spacingXS),
+            for (final item in extractActionItems(_t.text))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(top: 2, right: 8),
+                      child: Icon(Icons.check_box_outline_blank,
+                          size: 16, color: ResponsiveHelper.purplePrimary),
+                    ),
+                    Expanded(
+                      child: Text(item,
+                          style: const TextStyle(color: ResponsiveHelper.textSecondary, fontSize: 13)),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: AppStyles.spacingL),
+          ],
           Text('Tags', style: Theme.of(context).textTheme.titleMedium),
           Wrap(
             spacing: 8,
