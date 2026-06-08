@@ -6,6 +6,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import 'package:omi/tomi/capture/battery_status.dart';
 import 'package:omi/utils/responsive/responsive_helper.dart';
 import 'package:omi/utils/ui_guidelines.dart';
 
@@ -15,12 +16,14 @@ class CaptureStatusHeader extends StatelessWidget {
     required this.connected,
     required this.muted,
     required this.deviceName,
+    this.batteryPercent,
     this.onTap,
   });
 
   final bool connected;
   final bool muted;
   final String? deviceName;
+  final int? batteryPercent;
   final VoidCallback? onTap;
 
   @override
@@ -30,9 +33,14 @@ class CaptureStatusHeader extends StatelessWidget {
         ? ResponsiveHelper.textTertiary
         : (muted ? ResponsiveHelper.errorColor : ResponsiveHelper.successColor);
     final String label = !connected ? 'Not connected' : (muted ? 'Muted' : 'Recording');
+    final warn = batteryWarning(connected ? batteryPercent : null);
     final String meta = !connected
         ? 'Scan to find your pendant'
-        : '${deviceName ?? 'Pendant'} · ${muted ? 'tap to record' : 'tap to mute'}';
+        : [
+            deviceName ?? 'Pendant',
+            muted ? 'tap to record' : 'tap to mute',
+            if (batteryPercent != null) '$batteryPercent%',
+          ].join(' · ');
 
     return Material(
       color: ResponsiveHelper.backgroundSecondary,
@@ -77,6 +85,16 @@ class CaptureStatusHeader extends StatelessWidget {
                   ],
                 ),
               ),
+              if (warn != BatteryWarning.none) ...[
+                const SizedBox(width: AppStyles.spacingS),
+                Icon(
+                  Icons.battery_alert,
+                  size: 18,
+                  color: warn == BatteryWarning.critical
+                      ? ResponsiveHelper.errorColor
+                      : ResponsiveHelper.warningColor,
+                ),
+              ],
               if (recording) ...[
                 const SizedBox(width: AppStyles.spacingS),
                 const _LiveDot(),
