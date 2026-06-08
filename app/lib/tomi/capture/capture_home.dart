@@ -14,6 +14,18 @@ import 'package:omi/ui/molecules/omi_empty_state.dart';
 import 'package:omi/utils/responsive/responsive_helper.dart';
 import 'package:omi/utils/ui_guidelines.dart';
 
+/// Centers [child] but lets it scroll instead of overflowing when the pane is
+/// short (e.g. landscape) — [OmiEmptyState] is taller than a landscape pane.
+Widget _scrollableCenter(Widget child, {Key? key}) => LayoutBuilder(
+      key: key,
+      builder: (context, c) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: c.maxHeight),
+          child: child,
+        ),
+      ),
+    );
+
 class CaptureHome extends StatelessWidget {
   const CaptureHome({super.key, required this.service});
 
@@ -77,10 +89,12 @@ class _ScanAndDevices extends StatelessWidget {
         const SizedBox(height: AppStyles.spacingS),
         Expanded(
           child: devices.isEmpty
-              ? const OmiEmptyState(
-                  icon: Icons.bluetooth_searching,
-                  title: 'Looking for your pendant',
-                  message: 'Make sure it\'s nearby and powered on.',
+              ? _scrollableCenter(
+                  const OmiEmptyState(
+                    icon: Icons.bluetooth_searching,
+                    title: 'Looking for your pendant',
+                    message: 'Make sure it\'s nearby and powered on.',
+                  ),
                 )
               : ListView(
                   children: [
@@ -183,11 +197,13 @@ class _ConnectedView extends StatelessWidget {
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 250),
             child: recent.isEmpty
-                ? const OmiEmptyState(
-                    key: ValueKey('empty'),
-                    icon: Icons.graphic_eq,
-                    title: 'No captures yet',
-                    message: 'Recordings from your pendant will appear here.',
+                ? _scrollableCenter(
+                    const OmiEmptyState(
+                      icon: Icons.graphic_eq,
+                      title: 'No captures yet',
+                      message: 'Recordings from your pendant will appear here.',
+                    ),
+                    key: const ValueKey('empty'),
                   )
                 : ListView.builder(
                     key: ValueKey('list-${recent.length}'),
