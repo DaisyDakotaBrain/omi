@@ -6,6 +6,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import 'package:omi/tomi/capture/conversation_summary.dart';
 import 'package:omi/tomi/capture/relative_time.dart';
 import 'package:omi/tomi/capture/transcript.dart';
 import 'package:omi/tomi/capture/transcript_detail_screen.dart';
@@ -49,10 +50,18 @@ class TranscriptCard extends StatelessWidget {
               ),
               const SizedBox(height: AppStyles.spacingXS),
               Text(
+                transcriptTitle(t.text),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: ResponsiveHelper.textPrimary, fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 2),
+              Text(
                 t.text,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: ResponsiveHelper.textPrimary, fontSize: 13, height: 1.38),
+                style: const TextStyle(color: ResponsiveHelper.textTertiary, fontSize: 12, height: 1.35),
               ),
               if (t.tags.isNotEmpty) ...[
                 const SizedBox(height: AppStyles.spacingS),
