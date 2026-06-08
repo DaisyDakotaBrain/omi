@@ -206,7 +206,12 @@ class CaptureService extends ChangeNotifier {
         _framesPerSecond = codec.getFramesPerSecond();
         _reassembler = WavBytesUtil(codec: codec, framesPerSecond: _framesPerSecond);
         _pcmDecoder = AudioTranscoderFactory.createToRawPcm(sourceCodec: codec, sampleRate: 16000);
-        _queue = TranscriptionQueue(store: _store!, modelDir: _modelDir, codec: codec);
+        _queue = TranscriptionQueue(
+          store: _store!,
+          modelDir: _modelDir,
+          codec: codec,
+          shouldKeepAudio: () => _settings.readKeepAudio(),
+        );
         _completedSub ??= _queue!.completed.listen(_onTranscriptCompleted);
 
         _audioSub = await conn.getBleAudioBytesListener(onAudioBytesReceived: _onAudio);

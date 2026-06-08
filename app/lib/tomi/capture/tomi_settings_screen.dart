@@ -29,6 +29,7 @@ class _TomiSettingsScreenState extends State<TomiSettingsScreen> {
   ButtonAction _single = ButtonAction.muteToggle;
   ButtonAction _double = ButtonAction.markMoment;
   int _syncMinutes = kDefaultSyncMinutes;
+  bool _keepAudio = false;
   bool _loaded = false;
 
   @override
@@ -41,10 +42,12 @@ class _TomiSettingsScreenState extends State<TomiSettingsScreen> {
     final s = actionFromIndex(await _store.readSingleTapAction());
     final d = actionFromIndex(await _store.readDoubleTapAction());
     final m = await _store.readSyncTimeMinutes();
+    final keep = await _store.readKeepAudio();
     setState(() {
       _single = s;
       _double = d;
       _syncMinutes = m;
+      _keepAudio = keep;
       _loaded = true;
     });
   }
@@ -116,6 +119,18 @@ class _TomiSettingsScreenState extends State<TomiSettingsScreen> {
                 await widget.service.setSyncTime(Duration(minutes: mins));
                 setState(() => _syncMinutes = mins);
               }
+            },
+          ),
+          const Divider(),
+          const Padding(padding: EdgeInsets.fromLTRB(16, 8, 16, 4), child: Text('Audio')),
+          SwitchListTile(
+            title: const Text('Keep audio recordings'),
+            subtitle: const Text(
+                'Off: audio is deleted after transcribing (only text is kept). On: saved on-device for archive / re-transcribe.'),
+            value: _keepAudio,
+            onChanged: (v) async {
+              await _store.writeKeepAudio(v);
+              setState(() => _keepAudio = v);
             },
           ),
         ],

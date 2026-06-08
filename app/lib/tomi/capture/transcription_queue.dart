@@ -49,6 +49,7 @@ class TranscriptionQueue {
     required this.modelDir,
     required this.codec,
     this.language = 'en',
+    this.shouldKeepAudio,
   });
 
   /// Where finalized transcripts are persisted.
@@ -62,6 +63,12 @@ class TranscriptionQueue {
 
   /// Whisper transcription language.
   final String language;
+
+  /// Retention seam: when provided and it resolves `true`, a successfully
+  /// transcribed chunk's WAV is moved to `<modelDir>/audio/<id>.wav` instead of
+  /// being deleted (the "keep audio" option). Read per-job so the setting takes
+  /// effect live. Default (null) = delete after transcribe (privacy-first).
+  final Future<bool> Function()? shouldKeepAudio;
 
   final Queue<TranscriptionJob> _queue = Queue<TranscriptionJob>();
   final StreamController<Transcript> _completed =
@@ -157,9 +164,17 @@ class TranscriptionQueue {
         _completed.add(transcript);
       }
 
-      // 5. Success — drop the temp WAV.
+      // 5. Success — keep or drop the WAV per the retention seam.
       final f = File(wavPath);
-      if (f.existsSync()) await f.delete();
+      if (f.existsSync()) {
+        if (await (shouldKeepAudio?.call() ?? Future<bool>.value(false))) {
+          final audioDir = Directory('$modelDir/audio');
+          if (!audioDir.existsSync()) await audioDir.create(recursive: true);
+          await f.rename('${audioDir.path}/${job.id}.wav');
+        } else {
+          await f.delete();
+        }
+      }
     } catch (e) {
       // Keep the WAV for offline recovery; mark it errored, then rethrow so the
       // drainer logs it and moves on.
