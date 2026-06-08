@@ -12,7 +12,7 @@ String _actionLabel(ButtonAction a) {
     case ButtonAction.markMoment:
       return 'Mark a moment';
     case ButtonAction.quickTag:
-      return 'Quick-tag last (todo)';
+      return 'Quick-tag last as "todo"';
   }
 }
 
