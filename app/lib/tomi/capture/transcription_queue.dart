@@ -115,6 +115,27 @@ class TranscriptionQueue {
           // Never let one bad chunk stall the queue. The WAV is kept on disk
           // (renamed .errored.wav) for offline recovery / debugging.
           debugPrint('TranscriptionQueue: job ${job.id} failed: $e\n$st');
+          // T-1: a failed job must leave a visible record, not vanish. Persist
+          // an errored placeholder so the home list shows what failed and the
+          // .errored.wav on disk stays discoverable. status=errored is never
+          // auto-uploaded (UploadDecider requires pending).
+          try {
+            final placeholder = Transcript(
+              id: job.id,
+              deviceId: job.deviceId,
+              startedAt: job.startedAt,
+              finishedAt: job.finishedAt,
+              language: language,
+              text: '(transcription failed — audio kept as '
+                  'tomi_${job.id}.errored.wav)',
+              status: UploadStatus.errored,
+              note: 'transcription error: ${e.toString().length > 200 ? e.toString().substring(0, 200) : e}',
+            );
+            await store.save(placeholder);
+            if (!_completed.isClosed) _completed.add(placeholder);
+          } catch (e2) {
+            debugPrint('TranscriptionQueue: could not persist error record for ${job.id}: $e2');
+          }
         }
       }
     } finally {
