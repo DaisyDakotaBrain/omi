@@ -610,6 +610,11 @@ class _DriveTranscriptUploader implements TranscriptUploader {
     try {
       await uploadTranscriptToDrive(TranscriptArtifact(filename, content));
       return true;
+    } on DriveAuthException catch (e) {
+      // T-5: auth death is terminal until the token is re-minted — let the
+      // scheduler see the type so it stops burning the retry ladder.
+      debugPrint('TOMI: DRIVE AUTH DEAD — uploads halted until re-mint: $e');
+      rethrow;
     } catch (e) {
       debugPrint('TOMI: drive upload failed for $filename: $e');
       return false;

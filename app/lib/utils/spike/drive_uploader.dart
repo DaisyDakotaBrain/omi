@@ -19,6 +19,17 @@ class DriveUploadResult {
   const DriveUploadResult({required this.id, required this.name, this.webViewLink});
 }
 
+/// T-5: auth death is a distinct, terminal failure — the compile-time refresh
+/// token is expired/revoked and NO retry can succeed until it is re-minted
+/// (spike-drive/mint_refresh_token.py) and the app rebuilt. Callers treat this
+/// differently from transient network/HTTP errors.
+class DriveAuthException implements Exception {
+  final String message;
+  const DriveAuthException(this.message);
+  @override
+  String toString() => 'DriveAuthException: $message';
+}
+
 /// Exchange the refresh token for a short-lived access token.
 Future<String> _accessToken() async {
   final resp = await http.post(
@@ -30,12 +41,17 @@ Future<String> _accessToken() async {
       'grant_type': 'refresh_token',
     },
   );
+  if (resp.statusCode == 400 || resp.statusCode == 401) {
+    throw DriveAuthException(
+        'refresh token rejected (HTTP ${resp.statusCode}) — re-mint via '
+        'spike-drive/mint_refresh_token.py and rebuild: ${resp.body}');
+  }
   if (resp.statusCode != 200) {
     throw Exception('Token refresh HTTP ${resp.statusCode}: ${resp.body}');
   }
   final token = (jsonDecode(resp.body) as Map<String, dynamic>)['access_token'];
   if (token is! String || token.isEmpty) {
-    throw Exception('Token refresh returned no access_token: ${resp.body}');
+    throw DriveAuthException('token endpoint returned no access_token: ${resp.body}');
   }
   return token;
 }

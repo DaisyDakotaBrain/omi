@@ -1,6 +1,9 @@
+import 'package:flutter/foundation.dart';
+
 import 'package:omi/tomi/capture/transcript.dart';
 import 'package:omi/tomi/capture/transcript_store.dart';
 import 'package:omi/tomi/capture/upload_decider.dart';
+import 'package:omi/utils/spike/drive_uploader.dart' show DriveAuthException;
 import 'package:omi/utils/spike/transcript_artifact.dart';
 
 /// Uploads (filename, content) to Drive. Real impl wraps drive_uploader.
@@ -56,6 +59,14 @@ class UploadScheduler {
       } else {
         await _fail(t);
       }
+    } on DriveAuthException catch (e) {
+      // T-5: the refresh token is dead — every retry fails identically, so
+      // mark errored NOW instead of grinding through the attempt ladder.
+      debugPrint('UploadScheduler: auth-dead, marking ${t.id} errored immediately: $e');
+      await store.save(t.copyWith(
+        attempts: t.attempts + 1,
+        status: UploadStatus.errored,
+      ));
     } catch (_) {
       await _fail(t);
     }
