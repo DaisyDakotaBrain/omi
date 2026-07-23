@@ -20,15 +20,15 @@ class FakeUploader implements TranscriptUploader {
 Transcript due({UploadStatus status = UploadStatus.pending, int attempts = 0}) => Transcript(
     id: 't1',
     deviceId: 'd',
-    startedAt: DateTime.utc(2026, 6, 3, 19),
-    finishedAt: DateTime.utc(2026, 6, 3, 19),
+    startedAt: DateTime(2026, 6, 3, 19),
+    finishedAt: DateTime(2026, 6, 3, 19),
     language: 'en',
     text: 'hi',
     status: status,
     attempts: attempts);
 
 void main() {
-  final now = DateTime.utc(2026, 6, 3, 23); // past the 22:00 daily sync boundary => due
+  final now = DateTime(2026, 6, 3, 23); // past the 22:00 LOCAL daily sync boundary => due
   late Directory tmp;
   late TranscriptStore store;
 

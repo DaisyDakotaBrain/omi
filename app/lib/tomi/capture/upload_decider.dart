@@ -7,13 +7,16 @@ class UploadConfig {
   const UploadConfig({this.syncTimeOfDay = const Duration(hours: 22), this.maxAttempts = 5});
 }
 
-/// The first daily sync boundary at or after [createdAt] (preserves utc-ness).
+/// The first daily sync boundary at or after [createdAt], on the LOCAL
+/// calendar. [syncTimeOfDay] is the user's wall clock, and the store persists
+/// timestamps in UTC — so [createdAt] must be converted to local before
+/// picking its day, or an evening capture's boundary lands on the UTC day and
+/// the sync fires up to a day late.
 DateTime nextSyncBoundary(DateTime createdAt, Duration syncTimeOfDay) {
-  final midnight = createdAt.isUtc
-      ? DateTime.utc(createdAt.year, createdAt.month, createdAt.day)
-      : DateTime(createdAt.year, createdAt.month, createdAt.day);
+  final local = createdAt.toLocal();
+  final midnight = DateTime(local.year, local.month, local.day);
   final todays = midnight.add(syncTimeOfDay);
-  return todays.isBefore(createdAt) ? todays.add(const Duration(days: 1)) : todays;
+  return todays.isBefore(local) ? todays.add(const Duration(days: 1)) : todays;
 }
 
 /// True iff [t] should auto-upload by [now] under a daily sync at [syncTimeOfDay]:
