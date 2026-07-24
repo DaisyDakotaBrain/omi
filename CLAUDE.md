@@ -1,4 +1,6 @@
-# Omi Development Guide
+# Omi Development Guide
+
+Vault: D:\Obsidian\Tobias-Brain\01-Projects\T-Omi.md
 <!-- Official guidance for writing these files:
      CLAUDE.md: https://docs.anthropic.com/en/docs/claude-code/memory
      AGENTS.md: https://developers.openai.com/codex/guides/agents-md
