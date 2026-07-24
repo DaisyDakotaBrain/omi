@@ -4,8 +4,11 @@
 /// prefixed (4-byte LE length + bytes). On finalize the WAL is [reset] (deleted).
 /// On app start, if the file exists and parses to frames, `CaptureService`
 /// enqueues them as a recovered chunk so a force-kill mid-capture doesn't lose
-/// the in-flight conversation. Buffered writes are flushed every [_flushEvery]
-/// frames to bound crash loss to a fraction of a second.
+/// the in-flight conversation. Writes are synchronous appends (tiny, ~50/s) so
+/// every frame is handed to the OS before [append] returns — no async sink
+/// state to race (an unawaited IOSink.flush() used to bind the sink and made
+/// same-batch appends throw "StreamSink is bound to a stream", dropping frames
+/// from decode and duplicating them in the open chunk).
 library;
 
 import 'dart:io';
@@ -15,27 +18,26 @@ class ChunkWal {
   ChunkWal(this.path);
   final String path;
 
-  IOSink? _sink;
-  int _sinceFlush = 0;
-  static const int _flushEvery = 25; // ~0.5s at 50 fps
+  RandomAccessFile? _raf;
 
   void append(Uint8List frame) {
-    _sink ??= File(path).openWrite(mode: FileMode.append);
+    _raf ??= File(path).openSync(mode: FileMode.append);
     final header = ByteData(4)..setUint32(0, frame.length, Endian.little);
-    _sink!.add(header.buffer.asUint8List());
-    _sink!.add(frame);
-    if (++_sinceFlush >= _flushEvery) {
-      _sinceFlush = 0;
-      _sink!.flush();
-    }
+    _raf!
+      ..writeFromSync(header.buffer.asUint8List())
+      ..writeFromSync(frame);
+  }
+
+  /// Close the file handle without deleting (e.g. service stop, tests).
+  void close() {
+    _raf?.closeSync();
+    _raf = null;
   }
 
   /// Close + delete the WAL (call after a chunk is finalized).
   Future<void> reset() async {
-    await _sink?.flush();
-    await _sink?.close();
-    _sink = null;
-    _sinceFlush = 0;
+    _raf?.closeSync();
+    _raf = null;
     final f = File(path);
     if (f.existsSync()) await f.delete();
   }

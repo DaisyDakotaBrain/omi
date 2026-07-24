@@ -11,8 +11,8 @@
 library;
 
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:vad/vad.dart';
 
 import 'package:omi/tomi/capture/vad_boundary.dart';
@@ -68,7 +68,10 @@ class SileroVadDetector implements VadBoundaryDetector {
         _frames.add(VadFrame(isSpeech: _speaking, frameMs: _frameMs));
       }
     });
-    _errSub ??= _handler.onError.listen((_) {});
+    // T-2: a broken VAD silently drops ALL audio downstream — never swallow.
+    _errSub ??= _handler.onError.listen((e) {
+      debugPrint('TOMI: VAD ERROR - voice detection degraded, segments may be lost: $e');
+    });
     await _handler.startListening(
       model: 'v5',
       positiveSpeechThreshold: positiveSpeechThreshold,

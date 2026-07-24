@@ -50,7 +50,9 @@ final class DevEnv implements EnvFields {
 
   @override
   @EnviedField(varName: 'USE_WEB_AUTH', obfuscate: false, defaultValue: false)
-  final bool? useWebAuth = _DevEnv.useWebAuth;
+  // envied 1.1.1 ignores bool env values (always bakes defaultValue) — hard-code
+  // the literal so the dev flavor uses the web OAuth flow (no SHA-1 needed).
+  final bool? useWebAuth = true;
 
   @override
   @EnviedField(varName: 'USE_AUTH_CUSTOM_TOKEN', obfuscate: false, defaultValue: false)

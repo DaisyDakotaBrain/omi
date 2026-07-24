@@ -2657,7 +2657,7 @@ packages:
   whisper_flutter_new:
     dependency: "direct main"
     description:
-      path: "C:/dev/whisper_flutter_new"
+      path: "D:/Dev/personal/whisper-flutter-new"
       relative: false
     source: path
     version: "1.0.1"

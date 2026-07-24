@@ -8,6 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:omi/backend/schema/bt_device/bt_device.dart';
 import 'package:omi/tomi/capture/capture_service.dart';
 import 'package:omi/tomi/capture/capture_status_header.dart';
+import 'package:omi/tomi/capture/conversation_summary.dart';
+import 'package:omi/tomi/capture/tomi_settings_screen.dart';
+import 'package:omi/tomi/capture/transcript.dart';
 import 'package:omi/tomi/capture/transcript_card.dart';
 import 'package:omi/tomi/capture/transcript_detail_screen.dart';
 import 'package:omi/ui/molecules/omi_empty_state.dart';
@@ -38,7 +41,19 @@ class CaptureHome extends StatelessWidget {
       builder: (context, _) {
         final s = service;
         return Scaffold(
-          appBar: AppBar(title: const Text('T-Omi Capture')),
+          appBar: AppBar(
+            title: const Text('T-Omi Capture'),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.settings),
+                tooltip: 'Settings',
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => TomiSettingsScreen(service: service)),
+                ),
+              ),
+            ],
+          ),
           body: Padding(
             padding: const EdgeInsets.all(AppStyles.spacingL),
             child: Column(
@@ -48,6 +63,7 @@ class CaptureHome extends StatelessWidget {
                   connected: s.connected,
                   muted: s.isMuted,
                   deviceName: s.deviceName,
+                  batteryPercent: s.batteryPercent,
                   onTap: s.connected ? s.toggleMute : null,
                 ),
                 const SizedBox(height: AppStyles.spacingS),
@@ -180,6 +196,46 @@ class _OmiTile extends StatelessWidget {
   }
 }
 
+/// Build the captures list as day-grouped rows: a small-caps date header
+/// ('Today'/'Yesterday'/'MMM d') precedes each day's [TranscriptCard]s.
+List<Widget> _groupedCaptureRows(
+    BuildContext context, CaptureService service, List<Transcript> recent) {
+  final now = DateTime.now();
+  final rows = <Widget>[];
+  String? lastHeading;
+  for (final t in recent) {
+    final heading = dayHeading(t.startedAt.toLocal(), now);
+    if (heading != lastHeading) {
+      lastHeading = heading;
+      rows.add(Padding(
+        padding: EdgeInsets.fromLTRB(4, rows.isEmpty ? 0 : AppStyles.spacingM, 4, AppStyles.spacingXS),
+        child: Text(
+          heading.toUpperCase(),
+          style: const TextStyle(
+            color: ResponsiveHelper.textTertiary,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.5,
+          ),
+        ),
+      ));
+    }
+    rows.add(Padding(
+      padding: const EdgeInsets.only(bottom: AppStyles.spacingS),
+      child: TranscriptCard(
+        transcript: t,
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => TranscriptDetailScreen(service: service, transcript: t),
+          ),
+        ),
+      ),
+    ));
+  }
+  return rows;
+}
+
 class _ConnectedView extends StatelessWidget {
   const _ConnectedView({required this.service});
 
@@ -205,24 +261,9 @@ class _ConnectedView extends StatelessWidget {
                     ),
                     key: const ValueKey('empty'),
                   )
-                : ListView.builder(
+                : ListView(
                     key: ValueKey('list-${recent.length}'),
-                    itemCount: recent.length,
-                    itemBuilder: (context, i) {
-                      final t = recent[i];
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: AppStyles.spacingS),
-                        child: TranscriptCard(
-                          transcript: t,
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => TranscriptDetailScreen(service: service, transcript: t),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
+                    children: _groupedCaptureRows(context, service, recent),
                   ),
           ),
         ),

@@ -30,6 +30,7 @@ import 'package:omi/services/devices/transports/ble_transport.dart';
 import 'package:omi/utils/audio/audio_transcoder.dart';
 import 'package:omi/utils/audio/wav_bytes.dart';
 
+import 'package:omi/tomi/capture/button_actions.dart';
 import 'package:omi/tomi/capture/chunk_wal.dart';
 import 'package:omi/tomi/capture/open_chunk_cap.dart';
 import 'package:omi/tomi/capture/mute_controller.dart';
@@ -37,6 +38,7 @@ import 'package:omi/tomi/capture/prefs_mute_store.dart';
 import 'package:omi/tomi/capture/segmenter_core.dart';
 import 'package:omi/tomi/capture/silero_vad_detector.dart';
 import 'package:omi/tomi/capture/tomi_foreground_task.dart';
+import 'package:omi/tomi/capture/tomi_settings_store.dart';
 import 'package:omi/tomi/capture/transcript.dart';
 import 'package:omi/tomi/capture/transcript_store.dart';
 import 'package:omi/tomi/capture/transcription_queue.dart';
@@ -47,10 +49,12 @@ import 'package:omi/utils/spike/drive_uploader.dart';
 import 'package:omi/utils/spike/transcript_artifact.dart';
 
 class CaptureService extends ChangeNotifier {
-  CaptureService({MuteStore? muteStore})
-      : mute = MuteController(muteStore ?? PrefsMuteStore());
+  CaptureService({MuteStore? muteStore, TomiSettingsStore? settingsStore})
+      : mute = MuteController(muteStore ?? PrefsMuteStore()),
+        _settings = settingsStore ?? PrefsTomiSettingsStore();
 
   final MuteController mute;
+  final TomiSettingsStore _settings;
 
   // --- Wired on init/connect ---
   final SegmenterCore _segmenter = SegmenterCore(const SegmenterConfig(conversationGapMs: 90000));
@@ -66,8 +70,11 @@ class CaptureService extends ChangeNotifier {
   DeviceConnection? _conn;
   BtDevice? _device;
   StreamSubscription? _audioSub;
+  StreamSubscription? _buttonSub;
+  StreamSubscription? _batterySub;
   StreamSubscription<VadFrame>? _vadSub;
   StreamSubscription<Transcript>? _completedSub;
+  bool _pendingMarkMoment = false;
   bool _recovered = false;
   bool _reconnecting = false;
 
@@ -114,6 +121,7 @@ class CaptureService extends ChangeNotifier {
   String? deviceName;
   bool connected = false;
   List<Transcript> recent = [];
+  int? batteryPercent; // pendant battery %, null when unknown/disconnected
 
   bool get isMuted => mute.isMuted;
 
@@ -124,13 +132,7 @@ class CaptureService extends ChangeNotifier {
     final dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
     _modelDir = dir.path;
     _store = TranscriptStore(dir);
-    _uploadScheduler = UploadScheduler(
-      store: _store!,
-      uploader: _DriveTranscriptUploader(),
-      decider: const UploadDecider(
-        UploadConfig(graceDelay: Duration(minutes: 10), maxAttempts: 5),
-      ),
-    );
+    _buildUploadScheduler(Duration(minutes: await _settings.readSyncTimeMinutes()));
     _uploadTimer ??= Timer.periodic(const Duration(minutes: 1), (_) => _runUploadSweep());
     _wal = ChunkWal('${dir.path}/tomi_open_chunk.wal');
 
@@ -147,6 +149,7 @@ class CaptureService extends ChangeNotifier {
 
     recent = await _store!.loadAll();
     _setStatus('Idle — scan for your pendant');
+    unawaited(_runUploadSweep()); // catch up anything already past its sync time
   }
 
   void _onTaskData(Object data) {
@@ -184,6 +187,11 @@ class CaptureService extends ChangeNotifier {
   Future<void> _teardownConnection() async {
     await _audioSub?.cancel();
     _audioSub = null;
+    await _buttonSub?.cancel();
+    _buttonSub = null;
+    await _batterySub?.cancel();
+    _batterySub = null;
+    batteryPercent = null;
     try {
       await _conn?.disconnect();
     } catch (_) {/* best-effort */}
@@ -203,10 +211,26 @@ class CaptureService extends ChangeNotifier {
         _framesPerSecond = codec.getFramesPerSecond();
         _reassembler = WavBytesUtil(codec: codec, framesPerSecond: _framesPerSecond);
         _pcmDecoder = AudioTranscoderFactory.createToRawPcm(sourceCodec: codec, sampleRate: 16000);
-        _queue = TranscriptionQueue(store: _store!, modelDir: _modelDir, codec: codec);
+        _queue = TranscriptionQueue(
+          store: _store!,
+          modelDir: _modelDir,
+          codec: codec,
+          shouldKeepAudio: () => _settings.readKeepAudio(),
+        );
         _completedSub ??= _queue!.completed.listen(_onTranscriptCompleted);
 
         _audioSub = await conn.getBleAudioBytesListener(onAudioBytesReceived: _onAudio);
+        _buttonSub = await conn.getBleButtonListener(onButtonReceived: _onButton);
+
+        // Battery: an immediate reading + live updates (drives the low-battery
+        // warning in the status header — the software heads-up for a dying pendant).
+        try {
+          batteryPercent = await conn.retrieveBatteryLevel();
+        } catch (_) {/* best-effort */}
+        _batterySub = await conn.getBleBatteryLevelListener(onBatteryLevelChange: (p) {
+          batteryPercent = p;
+          notifyListeners();
+        });
 
         connected = true;
         deviceName = device.name;
@@ -424,6 +448,48 @@ class CaptureService extends ChangeNotifier {
     await _wal?.reset();
   }
 
+  // -------------------------------------------------------------- button events
+
+  Future<void> _onButton(List<int> bytes) async {
+    final g = buttonGestureFromBytes(bytes);
+    if (g == null) return; // not a bound gesture (long-press/power, or noise)
+    final cfg = ButtonConfig(
+      onSingle: actionFromIndex(await _settings.readSingleTapAction()),
+      onDouble: actionFromIndex(await _settings.readDoubleTapAction()),
+    );
+    switch (resolveButtonAction(g, cfg)) {
+      case ButtonAction.muteToggle:
+        await toggleMute();
+        break;
+      case ButtonAction.markMoment:
+        await _markMoment();
+        break;
+      case ButtonAction.quickTag:
+        await _applyTagToLatest('todo');
+        break;
+      case ButtonAction.none:
+        break;
+    }
+  }
+
+  /// Mark "this moment": if a chunk is recording, tag the transcript it produces;
+  /// otherwise tag the most recent transcript.
+  Future<void> _markMoment() async {
+    if (_chunkFrames.isNotEmpty) {
+      _pendingMarkMoment = true;
+    } else {
+      await _applyTagToLatest('marked');
+    }
+  }
+
+  /// Add [tag] to the most recent transcript (no-op if none or already tagged).
+  Future<void> _applyTagToLatest(String tag) async {
+    if (recent.isEmpty) return;
+    final t = recent.first;
+    if (t.tags.contains(tag)) return;
+    await updateTranscript(t.copyWith(tags: [...t.tags, tag]));
+  }
+
   // ---------------------------------------------------------------------- mute
 
   Future<void> toggleMute() => setMuted(!mute.isMuted);
@@ -452,8 +518,28 @@ class CaptureService extends ChangeNotifier {
   }
 
   void _onTranscriptCompleted(Transcript t) {
-    recent = [t, ...recent.where((e) => e.id != t.id)];
+    var done = t;
+    if (_pendingMarkMoment) {
+      _pendingMarkMoment = false;
+      done = t.copyWith(tags: [...t.tags, 'marked']);
+      unawaited(_store?.save(done) ?? Future<void>.value());
+    }
+    recent = [done, ...recent.where((e) => e.id != done.id)];
     notifyListeners();
+  }
+
+  void _buildUploadScheduler(Duration syncTimeOfDay) {
+    _uploadScheduler = UploadScheduler(
+      store: _store!,
+      uploader: _DriveTranscriptUploader(),
+      decider: UploadDecider(UploadConfig(syncTimeOfDay: syncTimeOfDay, maxAttempts: 5)),
+    );
+  }
+
+  /// Persist + apply a new daily sync time (called by the settings screen).
+  Future<void> setSyncTime(Duration syncTimeOfDay) async {
+    await _settings.writeSyncTimeMinutes(syncTimeOfDay.inMinutes);
+    _buildUploadScheduler(syncTimeOfDay);
   }
 
   /// Periodic auto-upload pass: upload any transcript past its grace delay,
@@ -524,6 +610,11 @@ class _DriveTranscriptUploader implements TranscriptUploader {
     try {
       await uploadTranscriptToDrive(TranscriptArtifact(filename, content));
       return true;
+    } on DriveAuthException catch (e) {
+      // T-5: auth death is terminal until the token is re-minted — let the
+      // scheduler see the type so it stops burning the retry ladder.
+      debugPrint('TOMI: DRIVE AUTH DEAD — uploads halted until re-mint: $e');
+      rethrow;
     } catch (e) {
       debugPrint('TOMI: drive upload failed for $filename: $e');
       return false;
