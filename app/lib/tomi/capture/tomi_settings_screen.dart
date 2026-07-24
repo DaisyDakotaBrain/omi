@@ -16,6 +16,25 @@ String _actionLabel(ButtonAction a) {
   }
 }
 
+/// Time picker for the daily sync time. The [builder] pins viewInsets to
+/// zero so the soft keyboard (input mode) can't shrink the dialog below the
+/// Material time picker's fixed 216px minimum height, which red-screened
+/// with "BoxConstraints has non-normalized height constraints".
+Future<TimeOfDay?> showSyncTimePicker(
+  BuildContext context,
+  TimeOfDay initial, {
+  TimePickerEntryMode entryMode = TimePickerEntryMode.dial,
+}) =>
+    showTimePicker(
+      context: context,
+      initialTime: initial,
+      initialEntryMode: entryMode,
+      builder: (ctx, child) => MediaQuery(
+        data: MediaQuery.of(ctx).copyWith(viewInsets: EdgeInsets.zero),
+        child: child!,
+      ),
+    );
+
 class TomiSettingsScreen extends StatefulWidget {
   const TomiSettingsScreen({super.key, required this.service});
   final CaptureService service;
@@ -110,9 +129,9 @@ class _TomiSettingsScreenState extends State<TomiSettingsScreen> {
             title: const Text('Daily sync time'),
             subtitle: Text('Transcripts upload once a day at ${_fmt(_syncMinutes)}'),
             onTap: () async {
-              final picked = await showTimePicker(
-                context: context,
-                initialTime: TimeOfDay(hour: _syncMinutes ~/ 60, minute: _syncMinutes % 60),
+              final picked = await showSyncTimePicker(
+                context,
+                TimeOfDay(hour: _syncMinutes ~/ 60, minute: _syncMinutes % 60),
               );
               if (picked != null) {
                 final mins = picked.hour * 60 + picked.minute;
