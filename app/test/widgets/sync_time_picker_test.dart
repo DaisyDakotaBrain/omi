@@ -8,7 +8,7 @@ void main() {
     // input mode red-screened with "BoxConstraints has non-normalized height
     // constraints" — the keyboard's viewInsets shrank the dialog below the
     // Material time picker's fixed 216px minimum height.
-    tester.view.viewInsets = FakeViewPadding(bottom: 1500);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 1500);
     addTearDown(tester.view.reset);
 
     await tester.pumpWidget(MaterialApp(
