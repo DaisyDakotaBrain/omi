@@ -92,7 +92,6 @@ class TranscriptionQueue {
     required DateTime finishedAt,
   }) {
     if (frames.isEmpty) return;
-    debugPrint('TOMI: enqueue id=$id frames=${frames.length}');
     _queue.add(TranscriptionJob(
       id: id,
       deviceId: deviceId,
@@ -169,7 +168,6 @@ class TranscriptionQueue {
         ),
       );
       final text = stripHallucinations(res.text);
-      debugPrint('TOMI: whisper ${job.id} raw="${res.text}" -> "$text" (${text.length} chars)');
 
       // 4. Persist (TranscriptStore drops empty transcripts).
       final transcript = Transcript(

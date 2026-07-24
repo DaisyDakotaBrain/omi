@@ -361,7 +361,6 @@ class CaptureService extends ChangeNotifier {
     final last = _lastSpeechAt;
     if (last == null) return;
     if (DateTime.now().difference(last).inMilliseconds >= _silenceGapMs) {
-      debugPrint('TOMI: silence-gap watchdog finalize (wall-clock)');
       _segmenter.reset();
       _finalize(const SegmentDecision(true, reason: FinalizeReason.silenceGap, hadSpeech: true));
     }
@@ -389,8 +388,6 @@ class CaptureService extends ChangeNotifier {
   }
 
   void _finalize(SegmentDecision d) {
-    debugPrint('TOMI: finalize reason=${d.reason} hadSpeech=${d.hadSpeech} '
-        'chunkFrames=${_chunkFrames.length}');
     if (_chunkFrames.isEmpty) {
       _chunkStartedAt = null;
       return;
